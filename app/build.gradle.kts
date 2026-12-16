@@ -45,7 +45,7 @@ android {
     }
     lint {
         textReport = true
-        textOutput = file("stdout")
+        textOutput = file("build/reports/lint.txt")
     }
     buildFeatures {
         compose = true

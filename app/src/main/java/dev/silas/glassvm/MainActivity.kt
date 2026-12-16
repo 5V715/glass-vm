@@ -1,6 +1,7 @@
 package dev.silas.glassvm
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
@@ -241,6 +242,7 @@ class MainActivity : ComponentActivity() {
 
     fun showKeyboard() = keyboardSink.showKeyboard()
 
+    @SuppressLint("RestrictedApi") // a false alarm: this overrides the public Activity method
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val physical = event.device?.let { !it.isVirtual && it.isExternal } == true
         if (!physical || event.scanCode == 0 || event.isSystem) return super.dispatchKeyEvent(event)
