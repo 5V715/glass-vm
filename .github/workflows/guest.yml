@@ -19,10 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install test tools
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-arm ipxe-qemu ffmpeg
+          sudo apt-get install -y --no-install-recommends qemu-system-arm ipxe-qemu python3-numpy python3-pil \
+            mmdebstrap debian-archive-keyring gcc libwayland-dev libwayland-bin pkg-config
 
       - name: Agent tests
         working-directory: guest/agent
@@ -30,10 +31,7 @@ jobs:
 
       - name: Build image
         run: |
-          docker run --rm --privileged -v "$PWD/guest:/guest" debian:trixie bash -c '
-            apt-get update &&
-            apt-get install -y --no-install-recommends mmdebstrap e2fsprogs python3 zip xz-utils zstd ca-certificates &&
-            /guest/build.sh'
+          sudo guest/build.sh
           sudo chown -R "$USER" guest/out
 
       - name: Boot test

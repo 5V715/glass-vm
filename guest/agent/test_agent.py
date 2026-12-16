@@ -1,6 +1,4 @@
 import json
-import os
-import shutil
 import socket
 import struct
 import subprocess
@@ -10,6 +8,8 @@ import unittest
 
 import glassvm_agent as agent
 
+START_1080P = struct.pack(">HHH", 1920, 1080, 60)
+
 
 class FakeDevice:
     def __init__(self):
@@ -17,12 +17,6 @@ class FakeDevice:
 
     def emit(self, events):
         self.events += events
-
-
-def ffmpeg_stream(frames=20):
-    return ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30",
-            "-frames:v", str(frames), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-preset", "ultrafast", "-tune", "zerolatency", "-f", "flv", "pipe:1"]
 
 
 def wait_until(condition, timeout=5):
@@ -43,70 +37,51 @@ class WireTest(unittest.TestCase):
                 agent.read_msg(b)
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
-class VideoTest(unittest.TestCase):
-    def test_real_stream_in_odd_chunks_decodes(self):
-        data = subprocess.check_output(ffmpeg_stream())
-        demuxer, messages = agent.FlvDemuxer(), []
-        for start in range(0, len(data), 977):
-            messages += demuxer.feed(data[start:start + 977])
-        kinds = [kind for kind, _ in messages]
-        self.assertEqual([agent.CONFIG] + [agent.FRAME] * 20, kinds)
-        key, pts = struct.unpack(">BQ", messages[1][1][:9])
-        self.assertEqual((1, 0), (key, pts))
-        stream = messages[0][1] + b"".join(m[9:] for k, m in messages if k == agent.FRAME)
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-f", "h264", "-i", "pipe:0", "-f", "rawvideo",
-                              "-pix_fmt", "gray", "pipe:1"], input=stream, capture_output=True, check=True)
-        self.assertEqual(b"", raw.stderr)
-        self.assertEqual(20 * 320 * 240, len(raw.stdout))
+class DisplayTest(unittest.TestCase):
+    def setUp(self):
+        self.processes, self.modes, self.errors = [], [], []
+        self.display = agent.Display(self.spawn, lambda *mode: self.modes.append(mode))
+        self.addCleanup(self.display.stop)
 
-    def start(self, width, height, fps):
-        # An endless real-time encoder, like the desktop.
-        command = ffmpeg_stream(100000)
-        command.insert(3, "-re")
-        process = subprocess.Popen(command, stdout=subprocess.PIPE)
-        self.processes.append(process)
-        return process, os.dup(process.stdout.fileno())
+    def spawn(self, command=("sleep", "60")):
+        self.processes.append(subprocess.Popen(command))
+        return self.processes[-1]
 
-    def connect(self, server):
-        ours, theirs = socket.socketpair()
-        self.addCleanup(ours.close)
-        threading.Thread(target=agent.run_client, args=(theirs, server.serve), daemon=True).start()
-        agent.write_msg(ours, agent.START, struct.pack(">HHH", 1920, 1080, 60))
-        return ours
+    def test_replugging_replaces_the_presenter_without_an_error(self):
+        self.display.start(START_1080P, self.errors.append)
+        self.display.start(struct.pack(">HHH", 1280, 720, 60), self.errors.append)
+        self.assertIsNotNone(self.processes[0].poll())
+        self.assertIsNone(self.processes[1].poll())
+        self.display.stop()
+        self.assertIsNotNone(self.processes[1].poll())
+        self.assertEqual([(1920, 1080, 60), (1280, 720, 60)], self.modes)
+        time.sleep(0.1)
+        self.assertEqual([], self.errors)
 
-    def test_second_client_replaces_first(self):
-        self.processes = []
-        server = agent.VideoServer(start=self.start)
-        first = self.connect(server)
-        self.assertEqual(agent.CONFIG, agent.read_msg(first)[0])
-        second = self.connect(server)
-        self.assertEqual(agent.CONFIG, agent.read_msg(second)[0])
-        self.assertTrue(wait_until(lambda: self.processes[0].poll() is not None))
-        for _ in range(5):
-            self.assertEqual(agent.FRAME, agent.read_msg(second)[0])
-        second.close()
-        self.assertTrue(wait_until(lambda: self.processes[1].poll() is not None))
-        for process in self.processes:
-            process.stdout.close()
-
-    def test_bad_mode_is_reported(self):
-        ours, theirs = socket.socketpair()
-        with ours, theirs:
-            agent.write_msg(ours, agent.START, struct.pack(">HHH", 1921, 1080, 60))
-            agent.VideoServer(start=self.fail).serve(theirs)
-            self.assertEqual(agent.ERROR, agent.read_msg(ours)[0])
+    def test_crash_bad_mode_and_failed_start_are_reported(self):
+        self.display.start_presenter = lambda: self.spawn(("false",))
+        self.display.start(START_1080P, self.errors.append)
+        self.assertTrue(wait_until(lambda: self.errors))
+        self.assertIn("ended with code 1", self.errors.pop())
+        self.display.start(struct.pack(">HHH", 1921, 1080, 60), self.errors.append)
+        self.assertIn("unsupported", self.errors.pop())
+        self.display.start_presenter = lambda: subprocess.Popen(["/nonexistent"])
+        self.display.start(START_1080P, self.errors.append)
+        self.assertIn("cannot start", self.errors.pop())
 
 
 class ControlTest(unittest.TestCase):
-    def test_hello_input_text_and_release_on_disconnect(self):
+    def test_messages_and_release_on_disconnect(self):
         device, typed, off = FakeDevice(), [], []
-        session = agent.ControlSession(device, typed.append, lambda: off.append(1), {"renderer": "x"})
+        display = agent.Display(lambda: subprocess.Popen(["false"]), lambda *mode: None)
+        session = agent.ControlSession(device, display, typed.append, lambda: off.append(1), {"renderer": "x"})
         ours, theirs = socket.socketpair()
         thread = threading.Thread(target=agent.run_client, args=(theirs, session.serve))
         thread.start()
         kind, hello = agent.read_msg(ours)
         self.assertEqual((agent.HELLO, {"renderer": "x"}), (kind, json.loads(hello)))
+        agent.write_msg(ours, agent.START, START_1080P)
+        self.assertEqual(agent.ERROR, agent.read_msg(ours)[0])
         agent.write_msg(ours, agent.INPUT, struct.pack(">HHiHHi", 1, 29, 1, 2, 0, -5))
         agent.write_msg(ours, agent.TEXT, "ä€".encode())
         agent.write_msg(ours, agent.SHUTDOWN)

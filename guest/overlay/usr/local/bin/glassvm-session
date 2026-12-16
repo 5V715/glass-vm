@@ -7,15 +7,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, "/usr/local/lib/glassvm")
-from glassvm_agent import GPU_INFO, classify_renderer  # noqa: E402
+from glassvm_agent import GPU_INFO, boot_params, classify_renderer  # noqa: E402
 
 GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
-
-
-def boot_params():
-    with open("/proc/cmdline") as file:
-        words = file.read().split()
-    return dict(word[8:].split("=", 1) for word in words if word.startswith("glassvm.") and "=" in word)
 
 
 def probe(env):
@@ -58,7 +52,8 @@ layout = params.get("xkb", "us")
 if not re.fullmatch(r"[a-z]{2,8}", layout):
     layout = "us"
 env.update({
-    # No virtual monitor on the GPU: the desktop is rendered off screen and streamed.
+    # No virtual monitor on the GPU: the desktop is rendered off screen and glassvm-present
+    # copies it into the memory shared with the phone.
     "WLR_BACKENDS": "headless,libinput",
     "WLR_LIBINPUT_NO_DEVICES": "1",
     "WLR_HEADLESS_OUTPUTS": "1",

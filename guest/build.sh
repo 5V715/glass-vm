@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds out/glass-vm-guest.zip. Run as root on Debian 13 ARM64 (CI uses a container).
+# Builds out/glass-vm-guest.zip. Run as root on an ARM64 Debian or Ubuntu.
 set -euo pipefail
 cd "$(dirname "$0")"
 out="$PWD/out"
@@ -7,12 +7,16 @@ root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$out"
 
+make -C present clean glassvm-present
+
 mmdebstrap --arch=arm64 --variant=apt \
   --include="$(grep -v '^#' packages.txt | paste -sd,)" \
+  --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
   trixie "$root" http://deb.debian.org/debian
 
 cp -r --no-preserve=ownership overlay/. "$root/"
 install -Dm644 agent/glassvm_agent.py "$root/usr/local/lib/glassvm/glassvm_agent.py"
+install -m755 present/glassvm-present "$root/usr/local/bin/glassvm-present"
 chmod 755 "$root"/usr/local/bin/glassvm-*
 chmod 440 "$root/etc/sudoers.d/glass"
 echo glass-vm > "$root/etc/hostname"

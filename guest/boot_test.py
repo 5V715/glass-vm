@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Boots the image in QEMU and checks the whole guest side: agent, input, desktop and video.
+"""Boots the image in QEMU and checks the guest side: agent, input, desktop and shared memory.
 
-There is no GPU here, so this covers software rendering only.
+The VM's memory is a file here, so the picture is read the way the Android app reads it: raw
+pixels from the region the guest writes. There is no GPU, so this covers software rendering only.
 """
 import json
+import mmap
 import pathlib
 import socket
 import struct
@@ -12,97 +14,136 @@ import sys
 import threading
 import time
 
+import numpy as np
+from PIL import Image
+
 here = pathlib.Path(__file__).parent
 sys.path.insert(0, str(here / "agent"))
 import glassvm_agent as agent  # noqa: E402
 
 OUT = here / "out"
-WIDTH, HEIGHT = 960, 540
+MIB = 1 << 20
+MEMORY, REGION, TOP_GAP = 3072 * MIB, 72 * MIB, 4 * MIB
+RAM_BASE = 0x40000000  # QEMU's; crosvm uses 0x80000000
+OFFSET = MEMORY - TOP_GAP - REGION
+RAM_FILE = pathlib.Path("/dev/shm/glassvm-ram")
 
 
-def connect(port, deadline):
-    """QEMU accepts before the guest listens, so a connection only counts once data arrives."""
-    while time.time() < deadline:
-        try:
-            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
-            sock.settimeout(90)
-            if port == agent.CONTROL_PORT:
-                return sock, agent.read_msg(sock)
-            agent.write_msg(sock, agent.START, struct.pack(">HHH", WIDTH, HEIGHT, 30))
-            return sock, agent.read_msg(sock)
-        except OSError:
-            time.sleep(2)
-    sys.exit(f"nothing answered on port {port}")
+class Screen:
+    def __init__(self, memory):
+        self.memory = memory
+        self.last = 0
 
+    def header(self):
+        return struct.unpack_from("<12I3Q4I", self.memory, OFFSET)
 
-def snapshot(stream, name):
-    path = OUT / name
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "h264", "-i", "pipe:0", "-update", "1", str(path)],
-                   input=bytes(stream), check=True)
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-                         capture_output=True, check=True).stdout
-    assert len(raw) == WIDTH * HEIGHT, f"unexpected picture size {len(raw)}"
-    return raw
+    def settle(self, quiet=6, limit=300):
+        """Waits for a new frame and then for the picture to stay still."""
+        start = time.time()
+        changed = None
+        while time.time() < start + limit:
+            time.sleep(0.5)
+            check()
+            header = self.header()
+            if header[0] == 0x42464353 and header[9] & 1 and header[12] != self.last:
+                self.last, changed = header[12], time.time()
+            elif changed and time.time() - changed > quiet:
+                return
+        assert changed, "no new frame in the shared memory"
+
+    def picture(self, name, size):
+        _, _, width, height, stride, fourcc, first, second, _, _, front = self.header()[:11]
+        assert (width, height) == size, f"the desktop is {width}x{height}, not {size}"
+        assert fourcc in (0x34325258, 0x34324258), hex(fourcc)
+        start = OFFSET + (second if front & 1 else first)
+        rows = np.frombuffer(self.memory[start:start + stride * height], np.uint8)
+        pixels = rows.reshape(height, stride)[:, :width * 4].reshape(height, width, 4)[:, :, :3]
+        if fourcc == 0x34325258:
+            pixels = pixels[:, :, ::-1]
+        Image.fromarray(pixels.copy()).save(OUT / name)
+        return pixels.astype(int)
 
 
 def changed_share(a, b):
-    return sum(abs(x - y) > 16 for x, y in zip(a, b)) / len(a)
+    return float((np.abs(a - b).max(axis=2) > 16).mean())
 
+
+with open(RAM_FILE, "wb") as file:
+    file.truncate(MEMORY)
+ram = open(RAM_FILE, "r+b")
+screen = Screen(mmap.mmap(ram.fileno(), MEMORY))
 
 qemu = subprocess.Popen([
-    "qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-smp", "4", "-m", "3072",
+    "qemu-system-aarch64", "-M", "virt,memory-backend=ram", "-cpu", "cortex-a72", "-smp", "4",
+    "-m", str(MEMORY // MIB), "-object", f"memory-backend-file,id=ram,size={MEMORY},mem-path={RAM_FILE},share=on",
     "-nographic", "-kernel", str(OUT / "vmlinuz"), "-initrd", str(OUT / "initrd.img"),
     "-drive", f"file={OUT / 'rootfs.img'},if=virtio,format=raw,snapshot=on",
-    "-append", "root=/dev/vda rw console=ttyAMA0 glassvm.gpu=software glassvm.xkb=de glassvm.listen=tcp",
-    "-netdev", "user,id=n,hostfwd=tcp:127.0.0.1:7000-:7000,hostfwd=tcp:127.0.0.1:7001-:7001",
+    "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M glassvm.gpu=software glassvm.xkb=de "
+               f"glassvm.listen=tcp glassvm.fb={RAM_BASE + OFFSET:#x} glassvm.fbsize={REGION:#x}",
+    "-netdev", f"user,id=n,hostfwd=tcp:127.0.0.1:{agent.CONTROL_PORT}-:{agent.CONTROL_PORT}",
     "-device", "virtio-net-pci,netdev=n",
 ], stdin=subprocess.DEVNULL, stdout=open(OUT / "console.log", "wb"), stderr=subprocess.STDOUT)
-try:
+errors = []
+
+
+def check():
+    assert not errors, errors
+    assert qemu.poll() is None, "QEMU ended"
+
+
+def connect():
+    """QEMU accepts before the guest listens, so a connection only counts once data arrives."""
     deadline = time.time() + 900
-    control, (kind, hello) = connect(agent.CONTROL_PORT, deadline)
-    assert kind == agent.HELLO
-    info = json.loads(hello)
+    while time.time() < deadline:
+        check()
+        try:
+            sock = socket.create_connection(("127.0.0.1", agent.CONTROL_PORT), timeout=5)
+            sock.settimeout(60)
+            kind, hello = agent.read_msg(sock)
+            assert kind == agent.HELLO
+            sock.settimeout(None)
+            return sock, json.loads(hello)
+        except OSError:
+            time.sleep(2)
+    sys.exit("the guest agent did not answer")
+
+
+try:
+    control, info = connect()
     print("HELLO", info)
     assert info["accelerated"] is False and info["renderer"] == "software (selected)"
-
-    video, (kind, config) = connect(agent.VIDEO_PORT, deadline)
-    assert kind == agent.CONFIG, (kind, config)
-    stream, frames, problems = bytearray(config), [], []
 
     def receive():
         try:
             while True:
-                message, payload = agent.read_msg(video)
-                assert message == agent.FRAME, payload
-                stream.extend(payload[9:])
-                frames.append(time.time())
-        except (OSError, AssertionError) as error:
-            problems.append(error)
+                errors.append(agent.read_msg(control))
+        except OSError:
+            pass
 
     threading.Thread(target=receive, daemon=True).start()
-
-    def settle(minimum=1, quiet=6, limit=240):
-        start, count = time.time(), len(frames)
-        while time.time() < start + limit:
-            time.sleep(1)
-            assert not problems, problems
-            if len(frames) >= count + minimum and time.time() - frames[-1] > quiet:
-                return
-        assert len(frames) >= count + minimum, "no new frames"
 
     def send(*events):
         agent.write_msg(control, agent.INPUT, b"".join(struct.pack(">HHi", *event) for event in events))
 
-    settle(limit=120)
-    before = snapshot(stream, "1-desktop.png")
-    # Right-click on the empty desktop opens the menu: proves pointer input and damage-driven frames.
-    send((agent.EV_REL, 0, -3000), (agent.EV_REL, 1, -3000))
-    send((agent.EV_REL, 0, 300), (agent.EV_REL, 1, 100))
+    def start(width, height):
+        agent.write_msg(control, agent.START, struct.pack(">HHH", width, height, 60))
+
+    start(960, 540)
+    screen.settle()
+    screen.picture("0-first-size.png", (960, 540))
+    # Glasses with another resolution are plugged in.
+    start(1280, 720)
+    screen.settle()
+    size = (1280, 720)
+    before = screen.picture("1-desktop.png", size)
+
+    # Right-click on the empty desktop opens the menu: proves pointer input.
+    send((agent.EV_REL, 0, -4000), (agent.EV_REL, 1, -4000))
+    send((agent.EV_REL, 0, 400), (agent.EV_REL, 1, 150))
     send((agent.EV_KEY, 0x111, 1))
     send((agent.EV_KEY, 0x111, 0))
-    settle()
-    menu = snapshot(stream, "2-menu.png")
-    share = changed_share(before, menu)
+    screen.settle()
+    share = changed_share(before, screen.picture("2-menu.png", size))
     print(f"menu changed {share:.1%} of the picture")
     assert share > 0.005, "right click did not open the menu"
 
@@ -110,18 +151,21 @@ try:
     for code, value in ((1, 1), (1, 0), (125, 1), (28, 1), (28, 0), (125, 0)):
         send((agent.EV_KEY, code, value))
         time.sleep(0.3)
-    settle()
-    terminal = snapshot(stream, "3-terminal.png")
+    screen.settle()
+    terminal = screen.picture("3-terminal.png", size)
     share = changed_share(before, terminal)
     print(f"terminal changed {share:.1%} of the picture")
     assert share > 0.05, "the terminal did not open"
+
     agent.write_msg(control, agent.TEXT, "echo Grüße aus glass-vm".encode())
-    settle()
-    snapshot(stream, "4-typed.png")
+    screen.settle()
+    share = changed_share(terminal, screen.picture("4-typed.png", size))
+    assert share > 0.0002, "typed text did not appear"
 
     agent.write_msg(control, agent.SHUTDOWN)
     qemu.wait(timeout=240)
-    print("clean shutdown,", len(frames), "frames")
+    print("clean shutdown after", screen.last, "frames")
 finally:
     if qemu.poll() is None:
         qemu.kill()
+    RAM_FILE.unlink()

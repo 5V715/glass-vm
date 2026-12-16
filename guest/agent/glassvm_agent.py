@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Glass VM guest agent: streams the desktop to the phone and injects its input.
+"""Glass VM guest agent: injects the phone's input and controls the display.
 
 Runs inside the labwc session. Wire format and message types are described in
 docs/superpowers/specs/2026-12-16-glass-vm-design.md.
@@ -11,15 +11,13 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 
 CONTROL_PORT = 7000
-VIDEO_PORT = 7001
 MAX_MESSAGE = 8 * 1024 * 1024
 HOST_CID = 2
 
-INPUT, TEXT, SHUTDOWN, START = 1, 2, 3, 4
-HELLO, CONFIG, FRAME, ERROR = 16, 17, 18, 19
+INPUT, TEXT, SHUTDOWN, START, STOP = 1, 2, 3, 4, 5
+HELLO, ERROR = 16, 17
 
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 BTN_MOUSE_FIRST, BTN_MOUSE_LAST = 0x110, 0x117
@@ -54,181 +52,75 @@ def write_msg(sock, kind, payload=b""):
     sock.sendall(struct.pack(">BI", kind, len(payload)) + payload)
 
 
-# ---------------------------------------------------------------- video
-
-
-def avcc_to_annexb(data, length_size):
-    out = bytearray()
-    pos = 0
-    while pos + length_size <= len(data):
-        size = int.from_bytes(data[pos:pos + length_size], "big")
-        pos += length_size
-        if pos + size > len(data):
-            raise ValueError("NAL unit runs past the end of the packet")
-        out += b"\x00\x00\x00\x01" + data[pos:pos + size]
-        pos += size
-    return bytes(out)
-
-
-class FlvDemuxer:
-    """Splits an FLV/H.264 byte stream into CONFIG and FRAME payloads.
-
-    FLV is used because each tag states its size, so a frame can be forwarded the
-    moment it is complete. Raw H.264 would need the start of the next frame.
-    """
-
-    def __init__(self):
-        self.buffer = bytearray()
-        self.header_done = False
-        self.length_size = 4
-
-    def feed(self, data):
-        self.buffer += data
-        messages = []
-        if not self.header_done:
-            if len(self.buffer) < 13:
-                return messages
-            if self.buffer[:3] != b"FLV":
-                raise ValueError("encoder output is not FLV")
-            del self.buffer[:13]
-            self.header_done = True
-        while len(self.buffer) >= 11:
-            size = int.from_bytes(self.buffer[1:4], "big")
-            total = 11 + size + 4
-            if len(self.buffer) < total:
-                break
-            timestamp = int.from_bytes(self.buffer[4:7], "big") | self.buffer[7] << 24
-            kind, body = self.buffer[0] & 0x1F, bytes(self.buffer[11:11 + size])
-            del self.buffer[:total]
-            if kind == 9:
-                message = self._video(body, timestamp)
-                if message:
-                    messages.append(message)
-        return messages
-
-    def _video(self, body, timestamp):
-        if len(body) < 5 or body[0] & 0x0F != 7:
-            raise ValueError("encoder output is not H.264")
-        key = body[0] >> 4 == 1
-        payload = body[5:]
-        if body[1] == 0:
-            return CONFIG, self._config(payload)
-        if body[1] == 1:
-            frame = avcc_to_annexb(payload, self.length_size)
-            return FRAME, struct.pack(">BQ", key, timestamp * 1000) + frame
-        return None
-
-    def _config(self, record):
-        self.length_size = (record[4] & 3) + 1
-        out, pos = bytearray(), 5
-        for mask in (0x1F, 0xFF):  # SPS list, then PPS list
-            count = record[pos] & mask
-            pos += 1
-            for _ in range(count):
-                size = int.from_bytes(record[pos:pos + 2], "big")
-                out += b"\x00\x00\x00\x01" + record[pos + 2:pos + 2 + size]
-                pos += 2 + size
-        return bytes(out)
+# ---------------------------------------------------------------- display
 
 
 def set_output_mode(width, height, fps):
     outputs = json.loads(subprocess.check_output(["wlr-randr", "--json"], timeout=10))
-    name = outputs[0]["name"]
     subprocess.run(
-        ["wlr-randr", "--output", name, "--custom-mode", f"{width}x{height}@{fps}"],
+        ["wlr-randr", "--output", outputs[0]["name"], "--custom-mode", f"{width}x{height}@{fps}"],
         check=True, timeout=10)
 
 
-def encoder_command(pipe_fd):
-    # wf-recorder sends frames only when the screen changes, so an idle desktop costs little.
-    params = ["preset=ultrafast", "tune=zerolatency", "crf=21", "g=600",
-              "maxrate=40M", "bufsize=4M", "colorspace=smpte170m"]
-    command = ["wf-recorder", "-y", "-m", "flv", "-c", "libx264", "-x", "yuv420p", "-b", "0",
-               "-f", f"pipe:{pipe_fd}"]
-    for param in params:
-        command += ["-p", param]
-    return command
-
-
-def start_encoder(width, height, fps):
-    set_output_mode(width, height, fps)
-    read_fd, write_fd = os.pipe()
-    try:
-        process = subprocess.Popen(encoder_command(write_fd), pass_fds=[write_fd],
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    except OSError:
-        os.close(read_fd)
-        raise
-    finally:
-        os.close(write_fd)
-    return process, read_fd
+def start_presenter(address, size):
+    return subprocess.Popen(
+        ["sudo", "-n", "--preserve-env=WAYLAND_DISPLAY,XDG_RUNTIME_DIR",
+         "/usr/local/bin/glassvm-present", address, size],
+        stdin=subprocess.DEVNULL)
 
 
 def valid_mode(width, height, fps):
     return (320 <= width <= 3840 and 240 <= height <= 2160 and width % 2 == 0
-            and height % 2 == 0 and 24 <= fps <= 120)
+            and height % 2 == 0 and 24 <= fps <= 240)
 
 
-class VideoServer:
-    """Streams to one client. A new client replaces the old one (glasses replugged)."""
+class Display:
+    """Runs the program that copies the desktop into the shared memory while glasses are connected."""
 
-    def __init__(self, start=start_encoder, nudge=lambda: None):
-        self.start = start
-        self.nudge = nudge
+    def __init__(self, start_presenter, set_mode=set_output_mode):
+        self.start_presenter = start_presenter
+        self.set_mode = set_mode
         self.lock = threading.Lock()
-        self.current = None  # (socket, process)
+        self.process = None
 
-    def _replace(self, sock, process):
-        with self.lock:
-            old, self.current = self.current, (sock, process)
-        if old:
-            self._stop(*old)
-
-    @staticmethod
-    def _stop(sock, process):
-        process.kill()
-        process.wait()
-        try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-
-    def serve(self, sock):
-        sock.settimeout(10)
-        kind, payload = read_msg(sock)
-        if kind != START or len(payload) != 6:
-            raise ConnectionError("expected START")
+    def start(self, payload, on_error):
+        if len(payload) != 6:
+            raise ConnectionError("malformed START message")
         width, height, fps = struct.unpack(">HHH", payload)
         if not valid_mode(width, height, fps):
-            write_msg(sock, ERROR, f"unsupported mode {width}x{height}@{fps}".encode())
+            on_error(f"unsupported display mode {width}x{height}@{fps}")
             return
-        try:
-            process, read_fd = self.start(width, height, fps)
-        except (OSError, subprocess.SubprocessError, ValueError, LookupError) as error:
-            write_msg(sock, ERROR, f"cannot start the encoder: {error}".encode())
-            return
-        self._replace(sock, process)
-        first_frame = threading.Event()
-        threading.Thread(target=self._nudge_until, args=(first_frame, process), daemon=True).start()
-        try:
-            demuxer = FlvDemuxer()
-            while data := os.read(read_fd, 1 << 20):
-                for message_kind, message in demuxer.feed(data):
-                    write_msg(sock, message_kind, message)
-                    if message_kind == FRAME:
-                        first_frame.set()
-            write_msg(sock, ERROR, b"the encoder stopped")
-        finally:
-            os.close(read_fd)
-            with self.lock:
-                if self.current and self.current[1] is process:
-                    self.current = None
-            self._stop(sock, process)
+        with self.lock:
+            self._stop()
+            try:
+                self.set_mode(width, height, fps)
+                process = self.process = self.start_presenter()
+            except (OSError, subprocess.SubprocessError, ValueError, LookupError) as error:
+                on_error(f"cannot start the display: {error}")
+                return
+        threading.Thread(target=self._watch, args=(process, on_error), daemon=True).start()
 
-    def _nudge_until(self, first_frame, process):
-        # An idle screen produces no frames, so wiggle the pointer until one arrives.
-        while not first_frame.wait(0.5) and process.poll() is None:
-            self.nudge()
+    def stop(self):
+        with self.lock:
+            self._stop()
+
+    def _stop(self):
+        process, self.process = self.process, None
+        if process:
+            process.terminate()
+            try:
+                process.wait(3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    def _watch(self, process, on_error):
+        code = process.wait()
+        with self.lock:
+            expected = self.process is not process
+            if not expected:
+                self.process = None
+        if not expected:
+            on_error(f"the display program ended with code {code}, see the log")
 
 
 # ---------------------------------------------------------------- input
@@ -275,15 +167,27 @@ def parse_input(payload):
 
 
 class ControlSession:
-    def __init__(self, device, type_text=type_text, power_off=power_off, info=None):
+    def __init__(self, device, display, type_text=type_text, power_off=power_off, info=None):
         self.device = device
+        self.display = display
         self.type_text = type_text
         self.power_off = power_off
         self.info = info or {}
         self.held = set()
 
     def serve(self, sock):
-        write_msg(sock, HELLO, json.dumps(self.info).encode())
+        write_lock = threading.Lock()
+
+        def report(message):
+            log(message)
+            try:
+                with write_lock:
+                    write_msg(sock, ERROR, message.encode())
+            except OSError:
+                pass  # the phone is gone
+
+        with write_lock:
+            write_msg(sock, HELLO, json.dumps(self.info).encode())
         try:
             while True:
                 kind, payload = read_msg(sock)
@@ -291,6 +195,10 @@ class ControlSession:
                     self._input(parse_input(payload))
                 elif kind == TEXT:
                     self.type_text(payload.decode("utf-8", "replace").replace("\0", ""))
+                elif kind == START:
+                    self.display.start(payload, report)
+                elif kind == STOP:
+                    self.display.stop()
                 elif kind == SHUTDOWN:
                     self.power_off()
         finally:
@@ -355,23 +263,21 @@ def run_client(client, handler):
         log(f"connection ended: {error}")
 
 
-def main():
+def boot_params():
     with open("/proc/cmdline") as file:
-        tcp = "glassvm.listen=tcp" in file.read().split()
+        words = file.read().split()
+    return dict(word[8:].split("=", 1) for word in words if word.startswith("glassvm.") and "=" in word)
+
+
+def main():
+    params = boot_params()
+    tcp = params.get("listen") == "tcp"
     device = UInput()
+    display = Display(lambda: start_presenter(params["fb"], params["fbsize"]))
     info = {"version": 1, **load_info()}
-
-    def nudge():
-        device.emit([(EV_REL, 0, 1)])
-        time.sleep(0.02)
-        device.emit([(EV_REL, 0, -1)])
-
-    video = VideoServer(nudge=nudge)
-    threading.Thread(target=accept_loop, args=(listen(VIDEO_PORT, tcp), video.serve, tcp),
-                     daemon=True).start()
     log(f"ready, renderer: {info.get('renderer')}")
     accept_loop(listen(CONTROL_PORT, tcp),
-                lambda sock: ControlSession(device, info=info).serve(sock), tcp)
+                lambda sock: ControlSession(device, display, info=info).serve(sock), tcp)
 
 
 if __name__ == "__main__":

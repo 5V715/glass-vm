@@ -15,14 +15,18 @@ phone is the touchpad, keyboard and mouse hub. The glasses show the VM and nothi
 **Non-goals:** audio, gamepads, x86 apps, several VMs, Play Store, in-app image download.
 **Anti-goal:** silently falling back to software rendering.
 
+- The picture is direct: no VNC, no remote desktop, no video encoding.
+
 ## Constraints found
 
 - Custom VMs need `MANAGE_VIRTUAL_MACHINE` and `USE_CUSTOM_VIRTUAL_MACHINE` (grantable with
-  `adb shell pm grant`) and a hidden-API exemption for the custom image classes.
-- An ordinary app **cannot** hand the VM a `Surface`. `ICrosvmAndroidDisplayService` is only
-  reachable through a privileged service, and SELinux denies the lookup to `untrusted_app`.
-  koiTerminal and Viruasior both document this.
-- `VirtualMachine.sendMouseEvent/sendKeyEvent` are hidden too. `connectVsock` is a system API and works.
+  `adb shell pm grant`) and a hidden-API exemption.
+- An ordinary app **cannot** hand the VM a `Surface`. `ICrosvmAndroidDisplayService` is only reachable
+  through a service that SELinux hides from apps and from `adb shell` (so Shizuku doesn't help), and
+  scion-avf found a Pixel 10 build whose crosvm has no Android display backend at all.
+- What does work without root: `VirtualMachineRawConfig.customMemoryBackingFiles`. crosvm maps an
+  ashmem region of the app as a piece of guest RAM. scion-avf measured 120 fps at 1080x2424 and
+  1.4 ms per frame for the app's copy on a Pixel 10.
 - gfxstream reached Vulkan submit but never returned results on a Mali device in Viruasior's tests.
   U-AVF runs VirGL on a Mali Samsung tablet. Some crosvm builds exit at once when given VirGL.
 
@@ -30,27 +34,31 @@ phone is the touchpad, keyboard and mouse hub. The glasses show the VM and nothi
 
 | | Trade-off |
 | --- | --- |
-| **A. Guest renders on GPU, encodes H.264, phone decodes to a Surface (chosen)** | No root. Costs guest CPU for x264, and adds latency. |
-| B. Direct Surface via a root helper | Lowest latency, needs root and is fragile across builds. |
-| C. Fork Google's Terminal app | Display path still closed to a normal app; much unneeded code. |
-
-Display is behind a small boundary (`VideoSession`), so B can be added for rooted phones later.
+| **A. Shared memory (chosen)** | Raw pixels, no root. Three memory copies per changed area: GPU to guest RAM, guest RAM to shared memory, shared memory to the Surface. Depends on framework internals. |
+| B. Surface handed to crosvm by a root helper | No copies, but needs root. |
+| C. H.264 over vsock | Uses only system APIs, but adds encoding, latency and compression. Rejected: the display must be direct. |
+| D. Fork Google's Terminal app | Its display path is closed to a normal app. |
 
 ## Design
 
 ```
-phone app                                   guest (Debian 13)
-  Presentation > SurfaceView < MediaCodec <== vsock 7001 == wf-recorder/x264 < labwc (GLES, headless)
-  touchpad / mouse / keys ==================> vsock 7000 ==> agent > uinput > libinput > labwc
+guest: labwc (GLES on the phone's GPU, off screen) > screencopy > glassvm-present > shared memory
+phone: shared memory > ANativeWindow (SurfaceView in a Presentation on the glasses)
+phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
 ```
 
-- **Wire format:** `u8 type, u32 BE length, payload`.
-  Phone to guest: 1 INPUT (n x `u16 type, u16 code, i32 value`), 2 TEXT (UTF-8), 3 SHUTDOWN,
-  4 START (`u16 width, u16 height, u16 fps`). Guest to phone: 16 HELLO (JSON), 17 CONFIG (SPS/PPS),
-  18 FRAME (`u8 key, u64 pts µs`, Annex B), 19 ERROR (UTF-8). Maximum length 8 MiB.
+- **Shared memory:** 72 MiB, 4 MiB below the top of guest RAM (crosvm keeps the device tree in the last
+  2 MiB). The guest kernel gets `mem=` so that it leaves the region alone, plus `glassvm.fb=<address>` and
+  `glassvm.fbsize=<bytes>`. Layout and flip protocol: `guest/present/scfb.h`.
+- **Untrusted guest:** the app copies each header field once and checks it against the region size.
+- **Hook:** the app wraps the framework's `IVirtualizationService` binder to add the region in `createVm`.
+  If that fails, the VM does not start and the app says which step failed.
+- **Control messages:** `u8 type, u32 BE length, payload`. Phone to guest: 1 INPUT (n x `u16 type,
+  u16 code, i32 value`), 2 TEXT (UTF-8), 3 SHUTDOWN, 4 START (`u16 width, u16 height, u16 fps`), 5 STOP.
+  Guest to phone: 16 HELLO (JSON), 17 ERROR (UTF-8). Maximum length 8 MiB.
 - **Graphics:** Auto tries VirGL; if the VM dies before the guest answers, it restarts once in
   software mode and says so. gfxstream is a manual, experimental choice.
-- **Guest boot parameters:** `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.
+- **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.
 - **Image:** `glass-vm-guest.zip` with `vmlinuz`, `initrd.img`, `rootfs.img`, built by CI and imported
   with the file picker. The repo is private, so the app cannot download it itself.
   `rootfs.img` is sparse and grows to 16 GiB on the phone.

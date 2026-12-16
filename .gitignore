@@ -6,3 +6,6 @@ build/
 .idea/
 *.iml
 .kotlin/
+/guest/present/glassvm-present
+/guest/present/*-protocol.*
+.cxx/

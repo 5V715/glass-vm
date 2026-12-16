@@ -34,7 +34,6 @@ thunar
 udev
 vulkan-tools
 waybar
-wf-recorder
 wlr-randr
 wtype
 xwayland
