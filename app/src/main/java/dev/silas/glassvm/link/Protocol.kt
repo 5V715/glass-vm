@@ -1,0 +1,48 @@
+package dev.silas.glassvm.link
+
+import java.io.DataInputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+
+/** Wire format shared with guest/agent/glassvm_agent.py. */
+object Protocol {
+    const val CONTROL_PORT = 7000L
+    const val MAX_MESSAGE = 8 * 1024 * 1024
+
+    const val INPUT = 1
+    const val TEXT = 2
+    const val SHUTDOWN = 3
+    const val START = 4
+    const val STOP = 5
+    const val HELLO = 16
+    const val ERROR = 17
+
+    class Message(val type: Int, val payload: ByteArray)
+
+    fun read(input: DataInputStream): Message {
+        val type = input.readUnsignedByte()
+        val length = input.readInt()
+        if (length !in 0..MAX_MESSAGE) throw IOException("bad message length $length")
+        return Message(type, ByteArray(length).also(input::readFully))
+    }
+
+    fun encode(type: Int, payload: ByteArray = ByteArray(0)): ByteArray =
+        ByteBuffer.allocate(5 + payload.size).put(type.toByte()).putInt(payload.size).put(payload).array()
+
+    fun start(width: Int, height: Int, fps: Int): ByteArray =
+        ByteBuffer.allocate(6).putShort(width.toShort()).putShort(height.toShort()).putShort(fps.toShort()).array()
+
+    fun input(events: List<InputEvent>): ByteArray {
+        val buffer = ByteBuffer.allocate(events.size * 8)
+        events.forEach { buffer.putShort(it.type.toShort()).putShort(it.code.toShort()).putInt(it.value) }
+        return buffer.array()
+    }
+}
+
+/** One Linux input event (type, code, value). */
+data class InputEvent(val type: Int, val code: Int, val value: Int) {
+    companion object {
+        const val EV_KEY = 1
+        const val EV_REL = 2
+    }
+}
