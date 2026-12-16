@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<openbox_menu>
+  <menu id="root-menu" label="">
+    <item label="Terminal"><action name="Execute" command="foot"/></item>
+    <item label="Firefox"><action name="Execute" command="firefox-esr"/></item>
+    <item label="Files"><action name="Execute" command="thunar"/></item>
+    <item label="All apps"><action name="Execute" command="fuzzel"/></item>
+    <separator/>
+    <item label="Shut down"><action name="Execute" command="sudo systemctl poweroff"/></item>
+  </menu>
+</openbox_menu>

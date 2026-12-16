@@ -1,0 +1,62 @@
+name: Guest image
+
+on:
+  push:
+    paths: ["guest/**", ".github/workflows/guest.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guest:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm ipxe-qemu ffmpeg
+
+      - name: Agent tests
+        working-directory: guest/agent
+        run: python3 -m unittest -v
+
+      - name: Build image
+        run: |
+          docker run --rm --privileged -v "$PWD/guest:/guest" debian:trixie bash -c '
+            apt-get update &&
+            apt-get install -y --no-install-recommends mmdebstrap e2fsprogs python3 zip xz-utils zstd ca-certificates &&
+            /guest/build.sh'
+          sudo chown -R "$USER" guest/out
+
+      - name: Boot test
+        timeout-minutes: 35
+        run: python3 guest/boot_test.py
+
+      - name: Show the end of the console log
+        if: always()
+        run: tail -c 12000 guest/out/console.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guest-boot-test
+          path: |
+            guest/out/*.png
+            guest/out/console.log
+            guest/out/packages.list
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-vm-guest
+          path: guest/out/glass-vm-guest.zip
+          compression-level: 0
+          retention-days: 14

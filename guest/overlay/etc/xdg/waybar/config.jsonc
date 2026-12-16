@@ -1,0 +1,11 @@
+{
+  "position": "bottom",
+  "height": 34,
+  "modules-left": ["custom/apps", "wlr/taskbar"],
+  "modules-right": ["cpu", "memory", "clock"],
+  "custom/apps": { "format": " Apps ", "on-click": "fuzzel", "tooltip": false },
+  "wlr/taskbar": { "format": "{icon} {title:.20}", "on-click": "activate", "on-click-middle": "close" },
+  "cpu": { "format": "CPU {usage}%" },
+  "memory": { "format": "RAM {percentage}%" },
+  "clock": { "format": "{:%a %d.%m.  %H:%M}" }
+}

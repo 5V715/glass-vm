@@ -1,0 +1,42 @@
+#!/bin/bash
+# Builds out/glass-vm-guest.zip. Run as root on Debian 13 ARM64 (CI uses a container).
+set -euo pipefail
+cd "$(dirname "$0")"
+out="$PWD/out"
+root="$(mktemp -d)"
+trap 'rm -rf "$root"' EXIT
+mkdir -p "$out"
+
+mmdebstrap --arch=arm64 --variant=apt \
+  --include="$(grep -v '^#' packages.txt | paste -sd,)" \
+  trixie "$root" http://deb.debian.org/debian
+
+cp -r --no-preserve=ownership overlay/. "$root/"
+install -Dm644 agent/glassvm_agent.py "$root/usr/local/lib/glassvm/glassvm_agent.py"
+chmod 755 "$root"/usr/local/bin/glassvm-*
+chmod 440 "$root/etc/sudoers.d/glass"
+echo glass-vm > "$root/etc/hostname"
+printf '127.0.0.1 localhost\n127.0.1.1 glass-vm\n' > "$root/etc/hosts"
+echo '/dev/vda / ext4 defaults,noatime,x-systemd.growfs 0 1' > "$root/etc/fstab"
+echo 'LANG=C.UTF-8' > "$root/etc/default/locale"
+: > "$root/etc/machine-id"
+
+chroot "$root" useradd --create-home --shell /bin/bash --groups video,render,input,sudo glass
+chroot "$root" passwd --lock root
+chroot "$root" visudo --check
+chroot "$root" systemctl enable glassvm-desktop seatd systemd-networkd systemd-resolved systemd-timesyncd
+chroot "$root" systemctl mask systemd-networkd-wait-online
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+chroot "$root" apt-get clean
+rm -rf "$root"/var/lib/apt/lists/*
+
+python3 extract_kernel.py "$(ls "$root"/boot/vmlinuz-* | sort -V | tail -1)" "$out/vmlinuz"
+cp "$(ls "$root"/boot/initrd.img-* | sort -V | tail -1)" "$out/initrd.img"
+chroot "$root" dpkg-query -W > "$out/packages.list"
+
+# Below 4 GiB so that the zip needs no 64-bit extensions. The app grows it on the phone.
+rm -f "$out/rootfs.img" "$out/glass-vm-guest.zip"
+truncate -s 3900M "$out/rootfs.img"
+mkfs.ext4 -q -m 1 -L glassvm -d "$root" "$out/rootfs.img"
+(cd "$out" && zip -6 glass-vm-guest.zip vmlinuz initrd.img rootfs.img)
+ls -lh "$out"

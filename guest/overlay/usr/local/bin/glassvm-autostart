@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs inside the desktop session.
+swaybg -c '#0b2a33' &
+waybar &
+while true; do
+    /usr/bin/python3 /usr/local/lib/glassvm/glassvm_agent.py
+    sleep 1
+done
