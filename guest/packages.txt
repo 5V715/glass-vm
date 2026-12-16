@@ -1,7 +1,9 @@
 adwaita-icon-theme
 ca-certificates
 curl
+dbus
 dbus-user-session
+e2fsprogs
 firefox-esr
 fonts-dejavu-core
 fonts-noto-color-emoji
@@ -9,6 +11,7 @@ foot
 fuzzel
 initramfs-tools
 iproute2
+iputils-ping
 kmod
 labwc
 less
@@ -18,10 +21,13 @@ libgles2
 libpam-systemd
 linux-image-arm64
 locales
+login
 mesa-utils
 mesa-vulkan-drivers
 nano
+passwd
 pciutils
+procps
 python3
 python3-evdev
 seatd
