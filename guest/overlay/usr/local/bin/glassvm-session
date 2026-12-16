@@ -3,12 +3,15 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
 sys.path.insert(0, "/usr/local/lib/glassvm")
-from glassvm_agent import GPU_INFO, boot_params, classify_renderer  # noqa: E402
+from glassvm_agent import DESKTOP_OK, GPU_INFO, boot_params, classify_renderer  # noqa: E402
 
+GPU_TRIED = "/run/glassvm/gpu-tried"
+GPU_START_TIMEOUT = 45
 GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
 
 
@@ -39,6 +42,9 @@ accelerated = False
 if mode != "software":
     renderer = probe({**env, **gpu_env})
     accelerated = classify_renderer(renderer)
+    if accelerated and os.path.exists(GPU_TRIED) and not os.path.exists(DESKTOP_OK):
+        renderer = f"software (the desktop did not start on {renderer})"
+        accelerated = False
 if accelerated:
     env.update(gpu_env)
 else:
@@ -63,4 +69,22 @@ env.update({
 })
 if accelerated:
     env["WLR_RENDER_DRM_DEVICE"] = "/dev/dri/renderD128"
-os.execvpe("labwc", ["labwc", "-C", "/etc/glassvm/labwc", "-s", "/usr/local/bin/glassvm-autostart"], env)
+command = ["labwc", "-C", "/etc/glassvm/labwc", "-s", "/usr/local/bin/glassvm-autostart"]
+if not accelerated or os.path.exists(DESKTOP_OK):
+    os.execvpe("labwc", command, env)
+
+# First start on the GPU. If the desktop ends or hangs before it is up, systemd starts this program
+# again and the check above picks software rendering.
+open(GPU_TRIED, "w").close()
+desktop = subprocess.Popen(command, env=env)
+signal.signal(signal.SIGTERM, lambda *_: desktop.terminate())
+try:
+    code = desktop.wait(GPU_START_TIMEOUT)
+except subprocess.TimeoutExpired:
+    if os.path.exists(DESKTOP_OK):
+        code = desktop.wait()
+    else:
+        print("glassvm: the desktop did not start on the GPU in time", flush=True)
+        desktop.kill()
+        code = 1
+sys.exit(code)

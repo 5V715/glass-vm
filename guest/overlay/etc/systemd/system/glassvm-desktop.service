@@ -11,6 +11,7 @@ User=glass
 PAMName=login
 WorkingDirectory=/home/glass
 RuntimeDirectory=glassvm
+RuntimeDirectoryPreserve=restart
 Environment=XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots LIBSEAT_BACKEND=seatd
 ExecStart=/usr/local/bin/glassvm-session
 Restart=always

@@ -3,7 +3,6 @@ package dev.silas.glassvm
 import android.Manifest
 import android.annotation.SuppressLint
 import android.hardware.display.DisplayManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -43,15 +42,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import kotlin.math.roundToInt
 
 /** What the screen shows besides the VM's own state. */
 class UiState {
     var checks by mutableStateOf<List<SetupCheck>>(emptyList())
-    var imageInstalled by mutableStateOf(false)
-    var importing by mutableStateOf<Long?>(null)
-    var importError by mutableStateOf<String?>(null)
     var glasses by mutableStateOf<String?>(null)
     var framesPerSecond by mutableLongStateOf(0)
     var mouseConnected by mutableStateOf(false)
@@ -84,7 +79,10 @@ class MainActivity : ComponentActivity() {
         override fun onDisplayChanged(displayId: Int) = refreshGlasses()
     }
 
-    private val pickImage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::importImage) }
+    private val pickImage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        // The VM may have been started from the notification or another window meanwhile.
+        if (uri != null && vm.state.value is VmState.Off) glassVm.imports.start(uri)
+    }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         VmService.start(this)
     }
@@ -102,7 +100,7 @@ class MainActivity : ComponentActivity() {
                 if (!captured) mouse.releaseAll()
             }
         }
-        keyboardSink = KeyboardSinkView(this, keyboard)
+        keyboardSink = KeyboardSinkView(this, keyboard).apply { onMouse = mouse::handle }
         keyboard.onStickyChanged = { ui.sticky = it }
         addContentView(captureView, ViewGroup.LayoutParams(1, 1))
         addContentView(keyboardSink, ViewGroup.LayoutParams(1, 1))
@@ -143,7 +141,6 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------ setup and VM
 
     fun refreshSetup() {
-        ui.imageInstalled = glassVm.image.isInstalled
         lifecycleScope.launch {
             ui.checks = withContext(Dispatchers.IO) { Setup.check(this@MainActivity, glassVm.avf) }
         }
@@ -158,27 +155,6 @@ class MainActivity : ComponentActivity() {
     }
 
     fun chooseImage() = pickImage.launch(arrayOf("application/zip", "application/octet-stream"))
-
-    private fun importImage(uri: Uri) {
-        if (ui.importing != null) return
-        ui.importing = 0
-        ui.importError = null
-        // Not tied to the activity, so that closing the app does not cut the import short.
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            val error = try {
-                val input = contentResolver.openInputStream(uri) ?: throw IOException("the file cannot be opened")
-                input.use { glassVm.image.install(it) { bytes -> ui.importing = bytes } }
-                null
-            } catch (e: Exception) {
-                e.message ?: e.toString()
-            }
-            withContext(Dispatchers.Main) {
-                ui.importing = null
-                ui.importError = error
-                ui.imageInstalled = glassVm.image.isInstalled
-            }
-        }
-    }
 
     val deviceName: String get() = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}"
 

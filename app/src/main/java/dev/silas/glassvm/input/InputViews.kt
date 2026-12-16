@@ -151,9 +151,17 @@ class CapturedMouse(private val pointer: Pointer, private val sensitivity: () ->
  */
 @SuppressLint("ViewConstructor")
 class KeyboardSinkView(context: Context, private val keyboard: Keyboard) : View(context) {
+    /** Android sends a captured mouse to the focused view, which is this one while typing. */
+    var onMouse: (MotionEvent) -> Unit = {}
+
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+    }
+
+    override fun onCapturedPointerEvent(event: MotionEvent): Boolean {
+        onMouse(event)
+        return true
     }
 
     fun showKeyboard() {

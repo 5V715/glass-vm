@@ -5,13 +5,14 @@ import dev.silas.glassvm.avf.GpuBackend
 import dev.silas.glassvm.avf.RunningVm
 import dev.silas.glassvm.avf.VmSpec
 import dev.silas.glassvm.display.SharedFramebuffer
+import dev.silas.glassvm.link.CancellableInput
 import dev.silas.glassvm.link.ControlLink
 import dev.silas.glassvm.link.GuestInfo
 import dev.silas.glassvm.link.Protocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import java.io.InputStream
+import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -42,6 +43,9 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
     @Volatile
     private var stopRequested = false
 
+    @Volatile
+    private var forceOff = false
+
     /** The connected glasses. Linux only draws while there are any. */
     @Volatile
     private var displayMode: DisplayMode? = null
@@ -56,6 +60,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
         synchronized(this) {
             if (mutableState.value !is VmState.Off) return false
             stopRequested = false
+            forceOff = false
             mutableState.value = VmState.Booting(backend)
         }
         mutableLog.value = emptyList()
@@ -67,7 +72,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
                 problem = e.message ?: e.toString()
             } finally {
                 problem?.let(::log)
-                mutableState.value = VmState.Off(problem)
+                synchronized(this) { mutableState.value = VmState.Off(problem) }
                 onEnd()
             }
         }
@@ -108,32 +113,39 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
             ::log,
         )
         var control: ControlLink? = null
+        val collectors = mutableListOf<CancellableInput>()
         try {
             // Both streams must be drained, or the VM blocks when their pipes are full.
-            collect("console", running.consoleOutput())
-            collect("crosvm", running.logOutput())
+            collect("console", running.consoleOutput(), collectors)
+            collect("crosvm", running.logOutput(), collectors)
             control = ControlLink(running::connect, { guest ->
                 if (guest != null) {
                     answered.set(true)
                     displayMode?.let(::sendDisplayMode)
                     log("Linux is up, renderer: ${guest.renderer}")
                 }
-                mutableState.update { if (it == VmState.Stopping) it else VmState.Running(backend, guest) }
+                mutableState.update {
+                    if (it is VmState.Booting || it is VmState.Running) VmState.Running(backend, guest) else it
+                }
             }, ::log)
             link = control
             control.start()
             while (running.isRunning && !stopRequested) Thread.sleep(POLL_MS)
             if (stopRequested) {
-                control.send(Protocol.SHUTDOWN)
+                // Cutting the power can damage the file system. So a guest that is still booting or
+                // reconnecting gets the time too, and the request is repeated until it arrives.
                 val deadline = System.nanoTime() + SHUTDOWN_TIMEOUT_NS
-                // Without a guest to ask there is nothing to wait for.
-                while (answered.get() && running.isRunning && System.nanoTime() < deadline) Thread.sleep(POLL_MS)
-                if (running.isRunning) log("Linux did not shut down in time, turning it off")
+                while (running.isRunning && !forceOff && System.nanoTime() < deadline) {
+                    control.send(Protocol.SHUTDOWN)
+                    Thread.sleep(POLL_MS)
+                }
+                if (running.isRunning) log(if (forceOff) "turned off" else "Linux did not shut down in time, turning it off")
             }
         } finally {
             link = null
             control?.close()
             running.kill()
+            collectors.forEach { it.cancel() }
         }
         return answered.get()
     }
@@ -144,6 +156,11 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
             stopRequested = true
             mutableState.value = VmState.Stopping
         }
+    }
+
+    /** Like pulling the plug, for when Linux hangs while it shuts down. */
+    fun forceOff() {
+        forceOff = true
     }
 
     fun send(type: Int, payload: ByteArray): Boolean = link?.send(type, payload) ?: false
@@ -163,10 +180,12 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
         mutableLog.update { (it + line).takeLast(LOG_LINES) }
     }
 
-    private fun collect(name: String, stream: InputStream) {
+    /** AVF keeps the writing ends of these pipes open in this process, so they never end by themselves. */
+    private fun collect(name: String, stream: FileInputStream, collectors: MutableList<CancellableInput>) {
+        val input = CancellableInput(stream.fd).also { collectors += it }
         thread(name = "vm-$name", isDaemon = true) {
             runCatching {
-                stream.bufferedReader().forEachLine { line ->
+                input.bufferedReader().forEachLine { line ->
                     val clean = line.replace(ANSI, "").filter { it >= ' ' || it == '\t' }.trimEnd()
                     if (clean.isNotEmpty()) log("$name: ${clean.take(400)}")
                 }

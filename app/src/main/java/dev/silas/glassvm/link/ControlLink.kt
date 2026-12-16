@@ -24,6 +24,9 @@ class ControlLink(
     @Volatile
     private var connected = false
 
+    @Volatile
+    private var current: VsockStream? = null
+
     private val worker = thread(start = false, name = "control-link", isDaemon = true) { run() }
 
     fun start() = worker.start()
@@ -35,6 +38,7 @@ class ControlLink(
     /** After this returns, the callbacks are not called any more. */
     fun close() {
         closed = true
+        current?.cancel()
         worker.interrupt()
         worker.join(CLOSE_TIMEOUT_MS)
     }
@@ -42,7 +46,10 @@ class ControlLink(
     private fun run() {
         while (!closed) {
             try {
-                VsockStream(connect(Protocol.CONTROL_PORT)).use(::serve)
+                VsockStream(connect(Protocol.CONTROL_PORT)).use { stream ->
+                    current = stream
+                    if (!closed) serve(stream)
+                }
             } catch (_: InterruptedException) {
                 break
             } catch (e: Exception) {
@@ -65,6 +72,7 @@ class ControlLink(
     private fun serve(stream: VsockStream) {
         val hello = Protocol.read(stream.input)
         if (hello.type != Protocol.HELLO) throw IOException("unexpected message ${hello.type}")
+        if (closed) return
         val info = JSONObject(hello.payload.decodeToString())
         queue.clear()
         connected = true

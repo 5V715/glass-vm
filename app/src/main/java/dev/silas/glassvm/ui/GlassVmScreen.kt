@@ -99,7 +99,8 @@ fun GlassVmScreen(activity: MainActivity) {
 private fun StatusHeader(activity: MainActivity) {
     val state by activity.glassVm.vm.state.collectAsState()
     val ui = activity.ui
-    val ready = ui.imageInstalled && ui.importing == null && ui.checks.isNotEmpty() && ui.checks.all { it.ok }
+    val image by activity.glassVm.imports.state.collectAsState()
+    val ready = image.installed && image.bytes == null && ui.checks.isNotEmpty() && ui.checks.all { it.ok }
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title(state), style = MaterialTheme.typography.titleLarge)
@@ -113,7 +114,7 @@ private fun StatusHeader(activity: MainActivity) {
         }
         when (state) {
             is VmState.Off -> Button(activity::startVm, enabled = ready) { Text("Start") }
-            VmState.Stopping -> OutlinedButton({}, enabled = false) { Text("Shut down") }
+            VmState.Stopping -> OutlinedButton({ activity.glassVm.vm.forceOff() }) { Text("Force off") }
             else -> OutlinedButton({ activity.glassVm.vm.stop() }) { Text("Shut down") }
         }
     }
@@ -150,7 +151,8 @@ private fun GraphicsLine(state: VmState) {
 @Composable
 private fun ColumnScope.ControlTab(activity: MainActivity) {
     val ui = activity.ui
-    if (ui.checks.any { !it.ok } || !ui.imageInstalled || ui.importing != null) {
+    val image by activity.glassVm.imports.state.collectAsState()
+    if (ui.checks.any { !it.ok } || !image.installed || image.bytes != null) {
         SetupList(activity)
         return
     }
@@ -226,22 +228,22 @@ private fun Command(command: String) {
 
 @Composable
 private fun ImageImport(activity: MainActivity) {
-    val ui = activity.ui
+    val image by activity.glassVm.imports.state.collectAsState()
     val state by activity.glassVm.vm.state.collectAsState()
     var confirm by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text((if (ui.imageInstalled) "✓  " else "○  ") + "Linux image", fontWeight = FontWeight.Medium)
-        val progress = ui.importing
+        Text((if (image.installed) "✓  " else "○  ") + "Linux image", fontWeight = FontWeight.Medium)
+        val progress = image.bytes
         if (progress != null) {
             Text("Importing, ${progress / 1_000_000} MB", style = MaterialTheme.typography.bodySmall)
             LinearProgressIndicator(Modifier.fillMaxWidth())
         } else {
             Text("Choose glass-vm-guest.zip. Linux can use up to 16 GB on this phone.", style = MaterialTheme.typography.bodySmall)
-            ui.importError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            image.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             OutlinedButton(
-                { if (ui.imageInstalled) confirm = true else activity.chooseImage() },
+                { if (image.installed) confirm = true else activity.chooseImage() },
                 enabled = state is VmState.Off,
-            ) { Text(if (ui.imageInstalled) "Replace image" else "Choose file") }
+            ) { Text(if (image.installed) "Replace image" else "Choose file") }
         }
     }
     if (confirm) {

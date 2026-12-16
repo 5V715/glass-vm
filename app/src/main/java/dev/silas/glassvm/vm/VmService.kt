@@ -33,7 +33,7 @@ class VmService : Service() {
         if (intent?.action == ACTION_STOP) {
             vm.stop()
             if (vm.state.value is VmState.Off) stopSelf()
-        } else if (vm.start(glassVm.settings.current.value.vm) { main.post(::stopSelf) }) {
+        } else if (glassVm.imports.state.value.bytes == null && vm.start(glassVm.settings.current.value.vm) { main.post(::stopSelf) }) {
             if (!wakeLock.isHeld) wakeLock.acquire()
         } else if (vm.state.value is VmState.Off) {
             stopSelf()

@@ -8,9 +8,11 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -30,10 +32,35 @@ static void pause_us(long us) {
     nanosleep(&ts, NULL);
 }
 
-static uint64_t now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+// Linux maps the region uncached, this app maps it cached. From ARMv8.4 on, the hypervisor makes the
+// VM's accesses coherent (FEAT_S2FWB). Older CPUs need the cache written back and dropped by hand.
+// HWCAP_USCAT marks another feature that ARMv8.4 requires, and all cores must have it to be listed.
+static int needs_cache_sync(void) {
+    static int cached = -1;
+    if (cached < 0) cached = !(getauxval(AT_HWCAP) & (1ul << 25));
+    return cached;
+}
+
+static void sync_cache(const volatile void *start, size_t size) {
+    if (!needs_cache_sync()) return;
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr_t line = 4ul << (ctr >> 16 & 15);
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t p = (uintptr_t)start & ~(line - 1); p < (uintptr_t)start + size; p += line)
+        __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
+}
+
+static uint64_t load_seq(volatile struct scfb *fb) {
+    sync_cache(&fb->frame_seq, sizeof fb->frame_seq);
+    return __atomic_load_n(&fb->frame_seq, __ATOMIC_ACQUIRE);
+}
+
+static void set_reading(volatile struct scfb *fb, uint64_t seq) {
+    __atomic_store_n(&fb->host_reading, seq, __ATOMIC_RELEASE);
+    sync_cache(&fb->host_reading, sizeof fb->host_reading);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
 JNIEXPORT jlong JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_map(JNIEnv *env, jclass type, jint fd, jlong size) {
@@ -66,6 +93,7 @@ JNIEXPORT jint JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_openAshm
 JNIEXPORT void JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_reset(JNIEnv *env, jclass type, jlong base) {
     (void)env, (void)type;
     memset((void *)(uintptr_t)base, 0, sizeof(struct scfb));
+    sync_cache((void *)(uintptr_t)base, sizeof(struct scfb));
 }
 
 JNIEXPORT jlong JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_create(JNIEnv *env, jclass type) {
@@ -93,14 +121,15 @@ struct layout {
     uint32_t width, height, stride, format, offset;
 };
 
-// Reads the layout of the newest frame. Returns 0 unless it lies completely inside the region.
-static int read_layout(volatile struct scfb *fb, uint64_t size, struct layout *out) {
-    if (fb->magic != SCFB_MAGIC || !(fb->flags & SCFB_READY)) return 0;
+// Reads the layout for frame `seq`. Returns 0 unless it lies completely inside the region.
+static int read_layout(volatile struct scfb *fb, uint64_t seq, uint64_t size, struct layout *out) {
+    sync_cache(fb, offsetof(struct scfb, frame_seq));
+    if (fb->magic != SCFB_MAGIC || fb->version != SCFB_VERSION || !(fb->flags & SCFB_READY)) return 0;
     out->width = fb->width;
     out->height = fb->height;
     out->stride = fb->stride;
     out->format = fb->format;
-    out->offset = fb->buf_offset[fb->front & 1];
+    out->offset = fb->buf_offset[seq & 1];
     if (out->width == 0 || out->width > 8192 || out->height == 0 || out->height > 8192) return 0;
     if (out->format != SCFB_XR24 && out->format != SCFB_XB24) return 0;
     if (out->stride < out->width * 4 || out->stride % 4 || out->offset < SCFB_PIXELS || out->offset % 4) return 0;
@@ -113,6 +142,7 @@ static void copy(const ANativeWindow_Buffer *target, const uint8_t *source, cons
     for (int32_t y = area->top; y < area->bottom; y++) {
         uint32_t *d = (uint32_t *)target->bits + (size_t)y * (size_t)target->stride + area->left;
         const uint32_t *s = (const uint32_t *)(source + (size_t)y * l->stride) + area->left;
+        sync_cache(s, count * 4);
         if (!swap) {
             memcpy(d, s, count * 4);
         } else {
@@ -137,17 +167,16 @@ JNIEXPORT jint JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_present(
     uint64_t last = 0;
     int swap = 0, result = 0;
     while (!atomic_load(&p->stop)) {
-        uint64_t seq = __atomic_load_n(&fb->frame_seq, __ATOMIC_ACQUIRE);
+        uint64_t seq = load_seq(fb);
         if (seq == last) {
             pause_us(300);
             continue;
         }
-        // From here on the guest does not draw into the buffer of frame `seq`.
-        __atomic_store_n(&fb->host_reading, seq, __ATOMIC_RELEASE);
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        // If `seq` is still the newest frame after this, the guest leaves its pixels and damage alone.
+        set_reading(fb, seq);
         struct layout l;
-        if (__atomic_load_n(&fb->frame_seq, __ATOMIC_ACQUIRE) != seq || !read_layout(fb, (uint64_t)size, &l)) {
-            __atomic_store_n(&fb->host_reading, 0, __ATOMIC_RELEASE);
+        if (load_seq(fb) != seq || !read_layout(fb, seq, (uint64_t)size, &l)) {
+            set_reading(fb, 0);
             pause_us(300); // a newer frame, or a new size that is not complete yet
             continue;
         }
@@ -168,7 +197,8 @@ JNIEXPORT jint JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_present(
         // Only the changed rectangle, unless a frame was skipped or the size is new.
         ARect area = {0, 0, (int32_t)l.width, (int32_t)l.height};
         if (same && seq == last + 1) {
-            uint32_t x = fb->dirty[0], y = fb->dirty[1], w = fb->dirty[2], h = fb->dirty[3];
+            volatile uint32_t *dirty = fb->dirty[seq & 1];
+            uint32_t x = dirty[0], y = dirty[1], w = dirty[2], h = dirty[3];
             if (x < l.width && y < l.height && w <= l.width - x && h <= l.height - y)
                 area = (ARect){(int32_t)x, (int32_t)y, (int32_t)(x + w), (int32_t)(y + h)};
         }
@@ -186,9 +216,7 @@ JNIEXPORT jint JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_present(
         if (area.bottom > target.height) area.bottom = target.height;
         if (area.left < area.right && area.top < area.bottom)
             copy(&target, (const uint8_t *)(uintptr_t)base + l.offset, &l, &area, swap);
-        __atomic_store_n(&fb->host_seq, seq, __ATOMIC_RELEASE);
-        __atomic_store_n(&fb->host_reading, 0, __ATOMIC_RELEASE);
-        fb->host_ns = now_ns();
+        set_reading(fb, 0);
         if (ANativeWindow_unlockAndPost(window) != 0) {
             result = -4;
             break;
@@ -197,7 +225,7 @@ JNIEXPORT jint JNICALL Java_dev_silas_glassvm_display_NativeFramebuffer_present(
         last = seq;
         atomic_fetch_add(&p->frames, 1);
     }
-    __atomic_store_n(&fb->host_reading, 0, __ATOMIC_RELEASE);
+    set_reading(fb, 0);
     ANativeWindow_release(window);
     return result;
 }

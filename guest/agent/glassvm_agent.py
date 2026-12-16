@@ -22,6 +22,7 @@ HELLO, ERROR = 16, 17
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 BTN_MOUSE_FIRST, BTN_MOUSE_LAST = 0x110, 0x117
 GPU_INFO = "/run/glassvm/gpu.json"
+DESKTOP_OK = "/run/glassvm/desktop-ok"  # tells glassvm-session that the renderer works
 
 
 def log(message):
@@ -276,7 +277,9 @@ def main():
     display = Display(lambda: start_presenter(params["fb"], params["fbsize"]))
     info = {"version": 1, **load_info()}
     log(f"ready, renderer: {info.get('renderer')}")
-    accept_loop(listen(CONTROL_PORT, tcp),
+    server = listen(CONTROL_PORT, tcp)
+    open(DESKTOP_OK, "w").close()
+    accept_loop(server,
                 lambda sock: ControlSession(device, display, info=info).serve(sock), tcp)
 
 

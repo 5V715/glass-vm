@@ -35,7 +35,8 @@ class Screen:
         self.last = 0
 
     def header(self):
-        return struct.unpack_from("<12I3Q4I", self.memory, OFFSET)
+        """The fixed fields, then the frame number. See guest/present/scfb.h."""
+        return struct.unpack_from("<9I", self.memory, OFFSET) + struct.unpack_from("<Q", self.memory, OFFSET + 256)
 
     def settle(self, quiet=6, limit=300):
         """Waits for a new frame and then for the picture to stay still."""
@@ -45,17 +46,17 @@ class Screen:
             time.sleep(0.5)
             check()
             header = self.header()
-            if header[0] == 0x42464353 and header[9] & 1 and header[12] != self.last:
-                self.last, changed = header[12], time.time()
+            if header[0] == 0x42464353 and header[8] & 1 and header[9] != self.last:
+                self.last, changed = header[9], time.time()
             elif changed and time.time() - changed > quiet:
                 return
         assert changed, "no new frame in the shared memory"
 
     def picture(self, name, size):
-        _, _, width, height, stride, fourcc, first, second, _, _, front = self.header()[:11]
+        _, _, width, height, stride, fourcc, first, second, _, seq = self.header()
         assert (width, height) == size, f"the desktop is {width}x{height}, not {size}"
         assert fourcc in (0x34325258, 0x34324258), hex(fourcc)
-        start = OFFSET + (second if front & 1 else first)
+        start = OFFSET + (second if seq & 1 else first)
         rows = np.frombuffer(self.memory[start:start + stride * height], np.uint8)
         pixels = rows.reshape(height, stride)[:, :width * 4].reshape(height, width, 4)[:, :, :3]
         if fourcc == 0x34325258:
@@ -142,7 +143,7 @@ try:
     colours, counts = np.unique(before[::4, ::4].reshape(-1, 3), axis=0, return_counts=True)
     for index in counts.argsort()[::-1][:5]:
         print("  colour", "#%02x%02x%02x" % tuple(colours[index]), f"{counts[index] / counts.sum():.1%}")
-    print("  header", [hex(value) for value in screen.header()[:12]])
+    print("  header", [hex(value) for value in screen.header()])
     assert wallpaper > 0.85, "the desktop does not look as expected"
 
     # Right-click on the empty desktop opens the menu: proves pointer input.

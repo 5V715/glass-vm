@@ -68,5 +68,5 @@ can break it. Importing a new image deletes everything stored in Linux.
 - `guest/`: the Linux image. `sudo guest/build.sh`, then `python3 guest/boot_test.py` (ARM64 host)
 - [Design](docs/superpowers/specs/2026-12-16-glass-vm-design.md)
 
-The shared-memory display is based on the research and protocol of
+The shared-memory display is based on the research and protocol design of
 [scion-avf](https://github.com/dylanneve1/scion-avf) (MIT-0).

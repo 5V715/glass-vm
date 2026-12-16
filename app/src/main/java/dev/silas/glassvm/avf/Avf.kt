@@ -3,7 +3,7 @@ package dev.silas.glassvm.avf
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import java.io.File
-import java.io.InputStream
+import java.io.FileInputStream
 import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -111,7 +111,8 @@ class Avf(private val context: Context) {
         call(image, "addDisk", invoke(find(diskClass, "RWDisk", 1), null, spec.disk.path))
         spec.bootParams.forEach { call(image, "addParam", it) }
         call(image, "useNetwork", true)
-        call(image, "setGpuConfig", gpuConfig(spec.gpu))
+        // Software rendering needs no GPU device, and some VM monitors may not accept one at all.
+        if (spec.gpu != GpuBackend.SOFTWARE) call(image, "setGpuConfig", gpuConfig(spec.gpu))
 
         val configClass = Class.forName("$PACKAGE.VirtualMachineConfig")
         val config = Class.forName("$PACKAGE.VirtualMachineConfig\$Builder")
@@ -132,7 +133,7 @@ class Avf(private val context: Context) {
         call(gpu, "setRendererUseEgl", gl)
         call(gpu, "setRendererUseGles", gl)
         call(gpu, "setRendererUseGlx", false)
-        call(gpu, "setRendererUseSurfaceless", backend != GpuBackend.SOFTWARE)
+        call(gpu, "setRendererUseSurfaceless", true)
         call(gpu, "setRendererUseVulkan", backend == GpuBackend.GFXSTREAM)
         when (backend) {
             GpuBackend.VIRGL -> {
@@ -149,7 +150,7 @@ class Avf(private val context: Context) {
                         "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled",
                 )
             }
-            GpuBackend.SOFTWARE -> call(gpu, "setBackend", "2d")
+            GpuBackend.SOFTWARE -> error("software rendering has no GPU")
         }
         return call(gpu, "build")
     }
@@ -288,9 +289,9 @@ private class MemoryHook private constructor(private val service: Any) {
 class RunningVm(private val vm: Any) {
     val isRunning: Boolean get() = runCatching { Avf.call(vm, "getStatus") == STATUS_RUNNING }.getOrDefault(false)
 
-    fun consoleOutput(): InputStream = Avf.call(vm, "getConsoleOutput") as InputStream
+    fun consoleOutput() = Avf.call(vm, "getConsoleOutput") as FileInputStream
 
-    fun logOutput(): InputStream = Avf.call(vm, "getLogOutput") as InputStream
+    fun logOutput() = Avf.call(vm, "getLogOutput") as FileInputStream
 
     fun connect(port: Long): ParcelFileDescriptor = Avf.call(vm, "connectVsock", port) as ParcelFileDescriptor
 

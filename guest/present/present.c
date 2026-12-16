@@ -47,12 +47,6 @@ static void die(const char *what) {
     exit(1);
 }
 
-static uint64_t now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
 static uint32_t min(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static uint32_t max(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static int empty(struct rect r) { return r.x0 >= r.x1 || r.y0 >= r.y1; }
@@ -139,7 +133,8 @@ static void dispatch_until(const int *a, const int *b) {
 
 /* Waits until the host no longer reads `seq`. Bounded, so a stopped app can't freeze the desktop. */
 static void wait_for_host(uint64_t seq) {
-    for (int i = 0; i < 100 && seq && __atomic_load_n(&fb->host_reading, __ATOMIC_ACQUIRE) == seq; i++)
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    for (int i = 0; i < 400 && seq && __atomic_load_n(&fb->host_reading, __ATOMIC_ACQUIRE) == seq; i++)
         nanosleep(&(struct timespec){0, 250000}, NULL);
 }
 
@@ -184,7 +179,6 @@ static void resize(void) {
     fb->format = format;
     fb->buf_offset[0] = SCFB_PIXELS;
     fb->buf_offset[1] = (uint32_t)second;
-    fb->nbufs = 2;
     __atomic_store_n(&fb->magic, SCFB_MAGIC, __ATOMIC_RELEASE);
 }
 
@@ -196,7 +190,7 @@ static void publish(struct rect damage, struct rect *previous) {
     struct rect copy = unite(damage, *previous);
     *previous = damage;
     uint64_t seq = fb->frame_seq;
-    uint32_t back = !(fb->front & 1);
+    uint32_t back = (seq + 1) & 1;
     wait_for_host(seq - 1);
     uint8_t *target = region + fb->buf_offset[back];
     size_t bytes = ((size_t)(copy.x1 - copy.x0) * 4 + 7) & ~(size_t)7;
@@ -205,14 +199,15 @@ static void publish(struct rect damage, struct rect *previous) {
         size_t x = (size_t)copy.x0 * 4;
         copy_row(target + (size_t)y * stride + x, pixels + (size_t)row * stride + x, min(bytes, stride - x));
     }
-    fb->dirty[0] = damage.x0;
-    fb->dirty[1] = damage.y0;
-    fb->dirty[2] = damage.x1 - damage.x0;
-    fb->dirty[3] = damage.y1 - damage.y0;
-    fb->guest_ns = now_ns();
-    fb->front = back;
+    /* Pixels, then damage, then the frame number; READY last, so a new size is complete before use. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    fb->dirty[back][0] = damage.x0;
+    fb->dirty[back][1] = damage.y0;
+    fb->dirty[back][2] = damage.x1 - damage.x0;
+    fb->dirty[back][3] = damage.y1 - damage.y0;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     __atomic_store_n(&fb->frame_seq, seq + 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     fb->flags = SCFB_READY;
 }
 
