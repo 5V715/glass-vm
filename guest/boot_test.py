@@ -139,6 +139,10 @@ try:
     # The wallpaper colour shows that rows, stride and colour order are right, not just that pixels arrive.
     wallpaper = (np.abs(before - (0x0B, 0x2A, 0x33)).max(axis=2) <= 2).mean()
     print(f"wallpaper covers {wallpaper:.1%} of the picture")
+    colours, counts = np.unique(before[::4, ::4].reshape(-1, 3), axis=0, return_counts=True)
+    for index in counts.argsort()[::-1][:5]:
+        print("  colour", "#%02x%02x%02x" % tuple(colours[index]), f"{counts[index] / counts.sum():.1%}")
+    print("  header", [hex(value) for value in screen.header()[:12]])
     assert wallpaper > 0.85, "the desktop does not look as expected"
 
     # Right-click on the empty desktop opens the menu: proves pointer input.
