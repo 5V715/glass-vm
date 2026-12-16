@@ -136,6 +136,10 @@ try:
     screen.settle()
     size = (1280, 720)
     before = screen.picture("1-desktop.png", size)
+    # The wallpaper colour shows that rows, stride and colour order are right, not just that pixels arrive.
+    wallpaper = (np.abs(before - (0x0B, 0x2A, 0x33)).max(axis=2) <= 2).mean()
+    print(f"wallpaper covers {wallpaper:.1%} of the picture")
+    assert wallpaper > 0.85, "the desktop does not look as expected"
 
     # Right-click on the empty desktop opens the menu: proves pointer input.
     send((agent.EV_REL, 0, -4000), (agent.EV_REL, 1, -4000))

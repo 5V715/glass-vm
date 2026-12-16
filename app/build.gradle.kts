@@ -43,6 +43,10 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
         }
     }
+    lint {
+        textReport = true
+        textOutput = file("stdout")
+    }
     buildFeatures {
         compose = true
     }

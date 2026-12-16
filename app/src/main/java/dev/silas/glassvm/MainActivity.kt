@@ -37,6 +37,7 @@ import dev.silas.glassvm.link.Protocol
 import dev.silas.glassvm.ui.GlassVmScreen
 import dev.silas.glassvm.vm.DisplayMode
 import dev.silas.glassvm.vm.VmService
+import dev.silas.glassvm.vm.VmState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -109,6 +110,7 @@ class MainActivity : ComponentActivity() {
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         refreshGlasses()
         lifecycleScope.launch { vm.framebuffer.collect { refreshGlasses() } }
+        lifecycleScope.launch { vm.state.collect { refreshGlasses() } }
         lifecycleScope.launch { countFrames() }
     }
 
@@ -184,7 +186,8 @@ class MainActivity : ComponentActivity() {
     private fun refreshGlasses() {
         val display = displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
         val mode = display?.let(::modeOf)
-        val framebuffer = vm.framebuffer.value
+        // Without a VM the glasses stay black instead of showing its last picture.
+        val framebuffer = vm.framebuffer.value.takeIf { vm.state.value !is VmState.Off }
         val unchanged = presentation != null && presentation?.display?.displayId == display?.displayId &&
             mode == shownMode && framebuffer === shownFramebuffer
         if (unchanged) return

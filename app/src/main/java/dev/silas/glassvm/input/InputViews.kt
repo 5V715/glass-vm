@@ -95,7 +95,10 @@ class CaptureView(context: Context) : View(context) {
         return true
     }
 
-    override fun onPointerCaptureChange(hasCapture: Boolean) = onCaptureChanged(hasCapture)
+    override fun onPointerCaptureChange(hasCapture: Boolean) {
+        super.onPointerCaptureChange(hasCapture)
+        onCaptureChanged(hasCapture)
+    }
 }
 
 /** Forwards a captured mouse, including movement that Android batched between two frames. */
