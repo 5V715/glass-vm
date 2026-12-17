@@ -5,7 +5,7 @@ done="$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE"
 [ -e "$done" ] && exit
 seconds=$(sed -n 's/.*glassvm.gputest=\([0-9]*\).*/\1/p' /proc/cmdline)
 [ "$seconds" = 0 ] && exit
-eglinfo -B -p wayland 2>&1 | grep -i 'renderer\|error\|failed' | sort -u | sed 's/^/glassvm: app sees: /'
+eglinfo -B -p wayland 2>&1 | grep -i 'renderer\|profile version\|error\|failed' | sort -u | sed 's/^/glassvm: app sees: /'
 echo "glassvm: GPU test starts"
 # The first run records every Vulkan call. If it takes the VM down, the last one is the culprit.
 GLASSVM_VK_TRACE=1 timeout 5 es2gears_wayland > /dev/null

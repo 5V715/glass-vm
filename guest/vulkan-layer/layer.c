@@ -13,9 +13,12 @@
  *   the older draw calls. It also hides geometry shaders, which crash the compiler of some Mali GPUs.
  * - GLASSVM_VK_EXTENSIONS lists the only extensions that may be used, separated by spaces.
  *
+ * It also gives OpenGL instancing where the GPU lacks an extension for it, see divisor.c.
+ *
  * While rendering it only handles the flushing of memory, see memory.c, so it costs next to nothing.
  * The exception is the recorder for tests, see trace.c.
  */
+#include "divisor.h"
 #include "memory.h"
 #include "trace.h"
 
@@ -133,6 +136,34 @@ static VKAPI_ATTR void VKAPI_CALL destroy_instance(VkInstance handle, const VkAl
     instance.destroy(handle, allocator);
 }
 
+static bool is_hidden(const char *name) {
+    for (size_t i = 0; is_apps_mode() && i < sizeof(HIDDEN) / sizeof(*HIDDEN); i++)
+        if (!strcmp(name, HIDDEN[i])) return true;
+    const char *allowed = getenv("GLASSVM_VK_EXTENSIONS");
+    size_t length = strlen(name);
+    for (const char *at = allowed; at && (at = strstr(at, name)); at += length)
+        if ((at == allowed || at[-1] == ' ') && (!at[length] || at[length] == ' ')) return false;
+    return allowed != NULL;
+}
+
+/* Whether this layer stands in for the extension. Also if the GPU has it, but not the feature. */
+static bool adds_divisor(const struct instance *instance, VkPhysicalDevice device) {
+    if (!instance->is_opengl || !instance->features2) return false;
+    uint32_t count = 0;
+    bool found = false;
+    if (instance->extensions(device, NULL, &count, NULL) != VK_SUCCESS) return false;
+    VkExtensionProperties *all = calloc(count + 1, sizeof(*all));
+    if (!all) return false;
+    if (instance->extensions(device, NULL, &count, all) >= 0)
+        for (uint32_t i = 0; i < count; i++) found |= !strcmp(all[i].extensionName, DIVISOR_EXTENSION);
+    free(all);
+    if (!found || is_hidden(DIVISOR_EXTENSION)) return true;
+    VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT divisor = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &divisor};
+    instance->features2(device, &features);
+    return !divisor.vertexAttributeInstanceRateDivisor;
+}
+
 static void change_properties(VkPhysicalDeviceProperties *properties) {
     if (is_apps_mode()) properties->deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
     if (is_simplified() && properties->apiVersion > VK_API_VERSION_1_1) properties->apiVersion = VK_API_VERSION_1_1;
@@ -144,8 +175,15 @@ static VKAPI_ATTR void VKAPI_CALL get_properties(VkPhysicalDevice device, VkPhys
 }
 
 static VKAPI_ATTR void VKAPI_CALL get_properties2(VkPhysicalDevice device, VkPhysicalDeviceProperties2 *out) {
-    find(device).properties2(device, out);
+    struct instance instance = find(device);
+    VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT *divisor =
+        adds_divisor(&instance, device) ? divisor_unlink(out, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT) : NULL;
+    instance.properties2(device, out);
     change_properties(&out->properties);
+    if (!divisor) return;
+    divisor->maxVertexAttribDivisor = 1;
+    divisor->pNext = out->pNext;
+    out->pNext = divisor;
 }
 
 /* See memory.c. Without the flag Mesa's OpenGL driver flushes what it writes and reads. Other programs
@@ -167,14 +205,38 @@ static VKAPI_ATTR void VKAPI_CALL get_memory2(VkPhysicalDevice device, VkPhysica
     change_memory(&instance, &out->memoryProperties);
 }
 
+/* For tests on a computer: hides what the phone's GPU lacks, because OpenGL then offers less too. */
+static void change_features(VkPhysicalDeviceFeatures *features) {
+    if (is_simplified()) features->geometryShader = VK_FALSE;
+    const char *like = getenv("GLASSVM_VK_LIKE");
+    if (!like || strcmp(like, "mali")) return;
+    features->fillModeNonSolid = VK_FALSE;
+    features->shaderClipDistance = VK_FALSE;
+    features->shaderCullDistance = VK_FALSE;
+    features->textureCompressionBC = VK_FALSE;
+    features->shaderFloat64 = VK_FALSE;
+    features->multiViewport = VK_FALSE;
+    features->wideLines = VK_FALSE;
+    features->alphaToOne = VK_FALSE;
+    features->depthBounds = VK_FALSE;
+}
+
 static VKAPI_ATTR void VKAPI_CALL get_features(VkPhysicalDevice device, VkPhysicalDeviceFeatures *out) {
     find(device).features(device, out);
-    if (is_simplified()) out->geometryShader = VK_FALSE;
+    change_features(out);
 }
 
 static VKAPI_ATTR void VKAPI_CALL get_features2(VkPhysicalDevice device, VkPhysicalDeviceFeatures2 *out) {
-    find(device).features2(device, out);
-    if (is_simplified()) out->features.geometryShader = VK_FALSE;
+    struct instance instance = find(device);
+    VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT *divisor =
+        adds_divisor(&instance, device) ? divisor_unlink(out, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT) : NULL;
+    instance.features2(device, out);
+    change_features(&out->features);
+    if (!divisor) return;
+    divisor->vertexAttributeInstanceRateDivisor = VK_TRUE;
+    divisor->vertexAttributeInstanceRateZeroDivisor = VK_FALSE;
+    divisor->pNext = out->pNext;
+    out->pNext = divisor;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
@@ -189,20 +251,26 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_device(VkPhysicalDevice gpu, const 
     PFN_vkCreateDevice create = (PFN_vkCreateDevice)get_instance(NULL, "vkCreateDevice");
     if (!create) create = (PFN_vkCreateDevice)get_instance(find(gpu).handle, "vkCreateDevice");
     if (!create) return VK_ERROR_INITIALIZATION_FAILED;
-    VkResult result = trace_wanted() ? trace_create_device(create, get_device, gpu, info, allocator, out)
-                                     : create(gpu, info, allocator, out);
-    if (result != VK_SUCCESS) return result;
-    return memory_add_device(*out, trace_wanted() ? trace_get_device_proc : get_device, find(gpu).is_opengl);
-}
 
-static bool is_hidden(const char *name) {
-    for (size_t i = 0; is_apps_mode() && i < sizeof(HIDDEN) / sizeof(*HIDDEN); i++)
-        if (!strcmp(name, HIDDEN[i])) return true;
-    const char *allowed = getenv("GLASSVM_VK_EXTENSIONS");
-    size_t length = strlen(name);
-    for (const char *at = allowed; at && (at = strstr(at, name)); at += length)
-        if ((at == allowed || at[-1] == ' ') && (!at[length] || at[length] == ' ')) return false;
-    return allowed != NULL;
+    /* The driver must not hear of the extension that only this layer knows. */
+    struct instance instance = find(gpu);
+    bool adds = adds_divisor(&instance, gpu);
+    VkDeviceCreateInfo changed = *info;
+    const char **names = calloc(info->enabledExtensionCount + 1, sizeof(*names));
+    if (!names) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (adds) {
+        changed.enabledExtensionCount = 0;
+        for (uint32_t i = 0; i < info->enabledExtensionCount; i++)
+            if (strcmp(info->ppEnabledExtensionNames[i], DIVISOR_EXTENSION))
+                names[changed.enabledExtensionCount++] = info->ppEnabledExtensionNames[i];
+        changed.ppEnabledExtensionNames = names;
+        divisor_unlink(&changed, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT);
+    }
+    VkResult result = trace_wanted() ? trace_create_device(create, get_device, gpu, &changed, allocator, out)
+                                     : create(gpu, &changed, allocator, out);
+    free(names);
+    if (result != VK_SUCCESS) return result;
+    return memory_add_device(*out, trace_wanted() ? trace_get_device_proc : get_device, instance.is_opengl, adds);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL get_extensions(VkPhysicalDevice device, const char *layer, uint32_t *count,
@@ -221,13 +289,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL get_extensions(VkPhysicalDevice device, co
         return result;
     }
 
+    bool adds = adds_divisor(&instance, device);
     uint32_t visible = 0;
     for (uint32_t i = 0; i < total; i++) {
-        if (is_hidden(all[i].extensionName)) continue;
+        if (is_hidden(all[i].extensionName) || (adds && !strcmp(all[i].extensionName, DIVISOR_EXTENSION))) continue;
         if (out && visible < *count) out[visible] = all[i];
         visible++;
     }
     free(all);
+    if (adds) {
+        if (out && visible < *count) out[visible] = (VkExtensionProperties){DIVISOR_EXTENSION, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION};
+        visible++;
+    }
     if (!out) {
         *count = visible;
         return VK_SUCCESS;

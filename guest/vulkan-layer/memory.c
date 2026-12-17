@@ -26,6 +26,7 @@
  * is only updated by these calls, as if the caches never wrote anything back on their own.
  */
 #define _GNU_SOURCE
+#include "divisor.h"
 #include "memory.h"
 
 #include <pthread.h>
@@ -44,7 +45,8 @@
 
 struct device {
     void *key;
-    bool is_opengl;
+    bool is_opengl, adds_divisor;
+    PFN_vkCreateGraphicsPipelines create_pipelines;
     PFN_vkGetDeviceProcAddr get_proc;
     PFN_vkDestroyDevice destroy;
     PFN_vkAllocateMemory allocate;
@@ -471,12 +473,20 @@ static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice device, const VkAllocationCal
     next.destroy(device, allocator);
 }
 
-VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc, bool is_opengl) {
+static VKAPI_ATTR VkResult VKAPI_CALL create_pipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+                                                       const VkGraphicsPipelineCreateInfo *infos,
+                                                       const VkAllocationCallbacks *allocator, VkPipeline *out) {
+    return divisor_create_pipelines(find(device).create_pipelines, device, cache, count, infos, allocator, out);
+}
+
+VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc, bool is_opengl, bool adds_divisor) {
 #define NEXT(name) (PFN_##name) get_proc(handle, #name)
 #define NEXT2(name) (PFN_##name)(get_proc(handle, #name) ? get_proc(handle, #name) : get_proc(handle, #name "KHR"))
     struct device new = {
         .key = key_of(handle),
         .is_opengl = is_opengl,
+        .adds_divisor = adds_divisor,
+        .create_pipelines = NEXT(vkCreateGraphicsPipelines),
         .get_proc = get_proc,
         .destroy = NEXT(vkDestroyDevice),
         .allocate = NEXT(vkAllocateMemory),
@@ -540,6 +550,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL memory_get_device_proc(VkDevice handle,
         {"vkInvalidateMappedMemoryRanges", (PFN_vkVoidFunction)invalidate},
     };
     struct device device = find(handle);
+    if (device.adds_divisor && !strcmp(name, "vkCreateGraphicsPipelines")) return (PFN_vkVoidFunction)create_pipelines;
     PFN_vkVoidFunction next = device.get_proc ? device.get_proc(handle, name) : NULL;
     for (size_t i = 0; next && i < sizeof(own) / sizeof(*own); i++)
         if (!strcmp(name, own[i].name)) return own[i].function;

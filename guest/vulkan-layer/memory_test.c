@@ -41,7 +41,7 @@ int main(void) {
     void *table = NULL;
     void *object = &table;
     VkDevice device = (VkDevice)&object;
-    CHECK(memory_add_device(device, (PFN_vkGetDeviceProcAddr)get_proc, true) == VK_SUCCESS);
+    CHECK(memory_add_device(device, (PFN_vkGetDeviceProcAddr)get_proc, true, false) == VK_SUCCESS);
 #define GET(name) PFN_##name name = (PFN_##name)memory_get_device_proc(device, #name)
     GET(vkAllocateMemory);
     GET(vkMapMemory);

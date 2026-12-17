@@ -86,6 +86,9 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     them. So the guest has to clean the caches itself. `guest/vulkan-layer/memory.c` does that for
     OpenGL programs, and a patched Mesa driver (`guest/mesa`) for finished frames. Tests simulate such
     caches with `GLASSVM_VK_SHADOW=1`.
+  - Then Firefox drew an empty page. The GPU lacks `VK_EXT_vertex_attribute_divisor`, and Mesa turns off all
+    OpenGL instancing without it. `guest/vulkan-layer/divisor.c` offers the extension for a divisor of 1.
+    The tests with lavapipe now have only the extensions and features that the phone has.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.
