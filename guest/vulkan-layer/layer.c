@@ -148,6 +148,7 @@ static bool is_hidden(const char *name) {
 
 /* Whether this layer stands in for the extension. Also if the GPU has it, but not the feature. */
 static bool adds_divisor(const struct instance *instance, VkPhysicalDevice device) {
+    return false;
     if (!instance->is_opengl || !instance->features2) return false;
     uint32_t count = 0;
     bool found = false;
