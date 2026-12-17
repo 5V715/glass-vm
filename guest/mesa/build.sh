@@ -13,9 +13,19 @@ packages="dpkg-dev g++ patch meson ninja-build pkg-config bison flex glslang-too
   libxshmfence-dev libxrandr-dev libexpat1-dev libudev-dev libzstd-dev zlib1g-dev"
 mmdebstrap --arch=arm64 --variant=apt --include="$(echo $packages | tr ' ' ,)" \
   --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
-  trixie "$tools" "deb http://deb.debian.org/debian trixie main" "deb-src http://deb.debian.org/debian trixie main"
+  trixie "$tools" http://deb.debian.org/debian
 mount -t proc proc "$tools/proc"
 cp /etc/resolv.conf "$tools/etc/resolv.conf"
+
+rm -f "$tools"/etc/apt/sources.list "$tools"/etc/apt/sources.list.d/*
+cat > "$tools/etc/apt/sources.list.d/debian.sources" <<'END'
+Types: deb deb-src
+URIs: http://deb.debian.org/debian
+Suites: trixie
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+END
+chroot "$tools" apt-get update
 
 mkdir "$tools/root/mesa"
 chroot "$tools" sh -c "cd /root/mesa && apt-get source mesa=$version && mv mesa-*/ source"
