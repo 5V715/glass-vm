@@ -55,7 +55,8 @@ The user is `glass`, with `sudo` and no password.
 ## If it doesn't work
 
 Open **Log** and tap **Copy log**. It has the phone model, the Linux boot log and the VM monitor's errors.
-On *Automatic*, the app tries VirGL, gfxstream and software rendering in turn until Linux starts.
+On *Automatic*, the first start tries all GPU modes in turn, which can take a few minutes. The app
+remembers which ones fail. **Settings** can make it try them again.
 
 ## Limits
 

@@ -4,6 +4,7 @@ import dev.silas.glassvm.avf.GpuBackend
 import dev.silas.glassvm.vm.Fallback
 import dev.silas.glassvm.vm.GraphicsChoice
 import dev.silas.glassvm.vm.GuestImage
+import dev.silas.glassvm.vm.Outcome
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,31 +20,49 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class FallbackTest {
-    private fun tried(choice: GraphicsChoice) =
-        generateSequence(choice.backends.first()) { Fallback.after(choice, it, guestAnswered = false) }.toList()
+    private val dead = Outcome(answered = false, accelerated = false, clean = false, secondsUp = 0)
+    private val software = Outcome(answered = true, accelerated = false, clean = true, secondsUp = 5)
+    private val all = GpuBackend.entries.toList()
 
-    @Test
-    fun `automatic ends with the mode that needs the least`() {
-        assertEquals(GpuBackend.entries.toList(), tried(GraphicsChoice.AUTO))
+    private fun tried(choice: GraphicsChoice, outcome: Outcome): List<GpuBackend> {
+        val candidates = Fallback.candidates(choice, emptySet())
+        return generateSequence(candidates.first()) { Fallback.next(candidates, it, outcome) }.toList()
     }
 
     @Test
-    fun `an explicit choice never changes to another renderer`() {
-        assertEquals(listOf(GpuBackend.VIRGL), tried(GraphicsChoice.VIRGL_ONLY))
-        assertEquals(setOf("gfxstream"), tried(GraphicsChoice.GFXSTREAM_ONLY).map { it.param }.toSet())
-        assertEquals(setOf("software"), tried(GraphicsChoice.SOFTWARE_ONLY).map { it.param }.toSet())
+    fun `automatic tries everything and ends with the mode that needs the least`() {
+        assertEquals(all, tried(GraphicsChoice.AUTO, dead))
+        assertEquals(GpuBackend.MINIMAL, all.last())
     }
 
     @Test
-    fun `nothing is retried once Linux was up`() {
-        GpuBackend.entries.forEach { assertNull(Fallback.after(GraphicsChoice.AUTO, it, guestAnswered = true)) }
+    fun `a GPU mode without acceleration is not accepted, software is`() {
+        assertEquals(all - GpuBackend.MINIMAL, tried(GraphicsChoice.AUTO, software))
+    }
+
+    @Test
+    fun `modes that failed before are skipped, but software never is`() {
+        val broken = all.map { it.name }.toSet()
+        assertEquals(listOf(GpuBackend.SOFTWARE, GpuBackend.MINIMAL), Fallback.candidates(GraphicsChoice.AUTO, broken))
+        assertEquals(7, Fallback.candidates(GraphicsChoice.GFXSTREAM_ONLY, broken).size)
+    }
+
+    @Test
+    fun `a working mode stays, an early crash moves on, a late crash only marks it`() {
+        val gpu = GpuBackend.GFXSTREAM_UDMABUF_FIXED
+        val good = Outcome(answered = true, accelerated = true, clean = true, secondsUp = 5)
+        assertFalse(Fallback.isBroken(gpu, good))
+        assertNull(Fallback.next(all, gpu, good))
+        assertEquals(GpuBackend.GFXSTREAM_SYSTEM_FIXED, Fallback.next(all, gpu, good.copy(clean = false)))
+        val late = good.copy(clean = false, secondsUp = 600)
+        assertTrue(Fallback.isBroken(gpu, late))
+        assertNull(Fallback.next(all, gpu, late))
     }
 
     @Test
     fun `only the mode without a GPU device gives up the network`() {
         // crosvm on the Pixel 9a rejects --net unless the config has a GPU device.
-        GpuBackend.entries.forEach { assertEquals(it.hasGpuDevice, it.hasNetwork) }
-        assertTrue(GpuBackend.SOFTWARE.hasNetwork)
+        assertEquals(listOf(GpuBackend.MINIMAL), all.filter { !it.hasNetwork })
     }
 }
 

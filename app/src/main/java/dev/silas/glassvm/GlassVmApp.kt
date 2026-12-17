@@ -15,7 +15,7 @@ class GlassVmApp : Application() {
     val image by lazy { GuestImage(File(filesDir, "vm").apply { mkdirs() }) }
     val imports by lazy { ImageImport(image, contentResolver) }
     val settings by lazy { SettingsStore(this) }
-    val vm by lazy { VmController(avf, image) }
+    val vm by lazy { VmController(avf, image, settings) }
 }
 
 val Context.glassVm: GlassVmApp get() = applicationContext as GlassVmApp

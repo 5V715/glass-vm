@@ -1,6 +1,7 @@
 package dev.silas.glassvm.vm
 
 import android.content.Context
+import android.os.Build
 import androidx.core.content.edit
 import dev.silas.glassvm.input.KeyCodes
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,24 @@ class SettingsStore(context: Context) {
             putString("layout", new.layout)
             putFloat("touch", new.touchSensitivity)
             putFloat("mouse", new.mouseSensitivity)
+        }
+    }
+
+    /** GPU modes that failed. Forgotten when Android or the app changes, since either may fix them. */
+    private val brokenKey = "broken ${Build.FINGERPRINT} " +
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    private val mutableBroken = MutableStateFlow(preferences.getStringSet(brokenKey, null)?.toSet() ?: emptySet())
+    val brokenGpuModes: StateFlow<Set<String>> = mutableBroken
+
+    fun markBroken(name: String) = saveBroken(mutableBroken.value + name)
+
+    fun forgetBroken() = saveBroken(emptySet())
+
+    private fun saveBroken(names: Set<String>) {
+        mutableBroken.value = names
+        preferences.edit {
+            preferences.all.keys.filter { it.startsWith("broken ") }.forEach(::remove)
+            putStringSet(brokenKey, names)
         }
     }
 

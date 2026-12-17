@@ -283,6 +283,11 @@ private fun ColumnScope.SettingsTab(activity: MainActivity) {
                     Text(choice.detail, style = MaterialTheme.typography.bodySmall)
                 }
             }
+            val broken by store.brokenGpuModes.collectAsState()
+            if (broken.isNotEmpty()) {
+                Text("Automatic skips ${broken.size} GPU modes that failed on this phone.", style = MaterialTheme.typography.bodySmall)
+                TextButton(store::forgetBroken) { Text("Try them again at the next start") }
+            }
         }
         Column {
             Text("Memory for Linux", fontWeight = FontWeight.Medium)

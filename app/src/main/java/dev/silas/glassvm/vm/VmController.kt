@@ -16,7 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.FileInputStream
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 sealed interface VmState {
@@ -33,7 +34,7 @@ data class DisplayMode(val width: Int, val height: Int, val fps: Int)
 data class VmSettings(val graphics: GraphicsChoice, val memoryMib: Int, val keyboardLayout: String)
 
 /** Owns the one VM. Every start runs on its own thread until the VM has ended. */
-class VmController(private val avf: Avf, private val image: GuestImage) {
+class VmController(private val avf: Avf, private val image: GuestImage, private val store: SettingsStore) {
     private val mutableState = MutableStateFlow<VmState>(VmState.Off())
     val state: StateFlow<VmState> = mutableState
 
@@ -59,7 +60,8 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
 
     /** Returns false if a VM is already active. [onEnd] runs when it is off again. */
     fun start(settings: VmSettings, onEnd: () -> Unit): Boolean {
-        val backend = settings.graphics.backends.first()
+        val candidates = Fallback.candidates(settings.graphics, store.brokenGpuModes.value)
+        val backend = candidates.first()
         synchronized(this) {
             if (mutableState.value !is VmState.Off) return false
             stopRequested = false
@@ -71,7 +73,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
         thread(name = "vm") {
             var problem: String? = null
             try {
-                problem = runUntilOff(settings, backend)
+                problem = runUntilOff(settings, candidates)
             } catch (e: Exception) {
                 problem = e.message ?: e.toString()
             } finally {
@@ -83,35 +85,50 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
         return true
     }
 
-    private fun runUntilOff(settings: VmSettings, first: GpuBackend): String? {
-        var backend = first
+    private fun runUntilOff(settings: VmSettings, candidates: List<GpuBackend>): String? {
+        var backend = candidates.first()
         while (true) {
             log("starting with ${backend.label} graphics")
             mutableState.update { if (it == VmState.Stopping) it else VmState.Booting(backend) }
             var failure: String? = null
             val startedAt = System.currentTimeMillis()
-            val answered = try {
+            val outcome = try {
                 runOnce(settings, backend)
             } catch (e: Exception) {
                 failure = e.message ?: e.toString()
                 log("start failed: $failure")
-                false
+                Outcome(answered = false, accelerated = false, clean = false, secondsUp = 0)
             }
             if (stopRequested) return null
-            if (!answered) {
+
+            val broken = Fallback.isBroken(backend, outcome)
+            if (broken || !outcome.answered) {
                 Thread.sleep(SYSTEM_LOG_DELAY_MS)
                 SystemLog.read(startedAt).forEach { log("system: $it") }
             }
-            val next = Fallback.after(settings.graphics, backend, answered)
-                ?: return if (answered) null else failure ?: "The VM stopped before Linux was up. See the log."
-            log("the VM did not come up with ${backend.label} graphics, trying ${next.label}")
+            // An exception comes from the app or Android, and says nothing about the GPU mode.
+            if (broken && failure == null && settings.graphics == GraphicsChoice.AUTO) store.markBroken(backend.name)
+            val next = Fallback.next(candidates, backend, outcome)
+            if (next == null) {
+                return when {
+                    failure != null -> failure
+                    !outcome.answered -> "The VM stopped before Linux was up. See the log."
+                    broken && !outcome.accelerated -> "No GPU mode worked. See the log."
+                    broken -> "The GPU mode \"${backend.label}\" crashed. The next start tries another one."
+                    else -> null
+                }
+            }
+            log("${backend.label} does not work here, trying ${next.label}")
             backend = next
         }
     }
 
-    /** Runs the VM until it ends. Returns whether the guest ever answered. */
-    private fun runOnce(settings: VmSettings, backend: GpuBackend): Boolean {
-        val answered = AtomicBoolean()
+    /** Runs the VM until it ends, or until it is clear that Linux can't use the GPU mode. */
+    private fun runOnce(settings: VmSettings, backend: GpuBackend): Outcome {
+        val guestInfo = AtomicReference<GuestInfo>()
+        val answeredAt = AtomicLong()
+        // The first answer decides. Later ones may come from a desktop that restarted in software.
+        fun rejected() = backend.isGpu && guestInfo.get()?.accelerated == false
         val memory = mutableFramebuffer.value ?: SharedFramebuffer.create().also { mutableFramebuffer.value = it }
         memory.reset()
         val running = avf.start(
@@ -129,18 +146,19 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
             collect("crosvm", running.logOutput(), collectors)
             control = ControlLink(running::connect, { guest ->
                 if (guest != null) {
-                    answered.set(true)
-                    displayMode?.let(::sendDisplayMode)
+                    if (guestInfo.compareAndSet(null, guest)) answeredAt.set(System.nanoTime())
+                    if (!rejected()) displayMode?.let(::sendDisplayMode)
                     log("Linux is up, renderer: ${guest.renderer}")
                 }
                 mutableState.update {
-                    if (it is VmState.Booting || it is VmState.Running) VmState.Running(backend, guest) else it
+                    val active = it is VmState.Booting || it is VmState.Running
+                    if (active && !rejected()) VmState.Running(backend, guest) else it
                 }
             }, ::log)
             link = control
             control.start()
-            while (running.isRunning && !stopRequested) Thread.sleep(POLL_MS)
-            if (stopRequested) {
+            while (running.isRunning && !stopRequested && !rejected()) Thread.sleep(POLL_MS)
+            if (stopRequested || rejected()) {
                 // Cutting the power can damage the file system. So a guest that is still booting or
                 // reconnecting gets the time too, and the request is repeated until it arrives.
                 val deadline = System.nanoTime() + SHUTDOWN_TIMEOUT_NS
@@ -150,13 +168,19 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
                 }
                 if (running.isRunning) log(if (forceOff) "turned off" else "Linux did not shut down in time, turning it off")
             }
+            val up = guestInfo.get()
+            return Outcome(
+                answered = up != null,
+                accelerated = up?.accelerated == true,
+                clean = running.isRunning || running.endedCleanly(),
+                secondsUp = if (up == null) 0 else (System.nanoTime() - answeredAt.get()) / 1_000_000_000,
+            )
         } finally {
             link = null
             control?.close()
             running.kill()
             collectors.forEach { it.cancel() }
         }
-        return answered.get()
     }
 
     fun stop() {

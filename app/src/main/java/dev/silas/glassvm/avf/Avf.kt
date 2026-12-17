@@ -8,31 +8,63 @@ import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 class AvfException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+private const val COHERENT = "VulkanDisableCoherentMemoryAndEmulate:enabled"
+private const val UDMABUF = "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled"
+private const val SYSTEM_BLOB = "SystemBlob:enabled;ExternalBlob:enabled"
+
+/**
+ * A crosvm GPU option without a setter in Android's API. virtmgr joins all GPU settings with commas,
+ * so it can follow the renderer features.
+ *
+ * By default crosvm adds and removes a KVM memory slot for each piece of GPU memory. On Pixels the
+ * removal fails, the next mapping collides with the stale one (EEXIST), and crosvm aborts. With this
+ * option there is one slot for all GPU memory, and pieces are only replaced inside it.
+ */
+private const val FIXED_MAPPING = ",fixed-blob-mapping=true"
+
 /**
  * What the VM gets for graphics. [param] is the guest's `glassvm.gpu` boot parameter.
+ *
+ * gfxstream has several ways to share GPU memory with the VM. Which one works depends on the phone's
+ * GPU driver, kernel and gfxstream version, so they are separate entries that can be tried in turn.
  *
  * Android 17 on a Pixel 9a starts a reduced crosvm when the config has no GPU device. It knows
  * neither `--net` nor `--gpu`. So [SOFTWARE] still asks for a plain 2D device, to get the full
  * crosvm, and only [MINIMAL] goes without a GPU device and therefore without a network.
  */
-enum class GpuBackend(val param: String, val label: String) {
-    VIRGL("virgl", "VirGL"),
+enum class GpuBackend(
+    val param: String,
+    val label: String,
+    internal val crosvmName: String?,
+    internal val contexts: List<String> = emptyList(),
+    internal val features: String? = null,
+) {
+    VIRGL("virgl", "VirGL", "virglrenderer", listOf("virgl2")),
+    GFXSTREAM_UDMABUF_FIXED("gfxstream", "gfxstream 1 (udmabuf, fixed)", "$COHERENT;$UDMABUF$FIXED_MAPPING"),
+    GFXSTREAM_SYSTEM_FIXED("gfxstream", "gfxstream 2 (system memory, fixed)", "$COHERENT;$SYSTEM_BLOB$FIXED_MAPPING"),
+    GFXSTREAM_HOST_MEMORY("gfxstream", "gfxstream 3 (host memory)", "VulkanAllocateHostMemory:enabled"),
+    GFXSTREAM_UDMABUF_FIXED_PLAIN("gfxstream", "gfxstream 4 (udmabuf, fixed, no emulation)", "$UDMABUF$FIXED_MAPPING"),
+    GFXSTREAM_SYSTEM("gfxstream", "gfxstream 5 (system memory)", "$COHERENT;$SYSTEM_BLOB"),
+    GFXSTREAM_DIRECT("gfxstream", "gfxstream 6 (direct)", COHERENT),
 
     /** The same settings as Google's Terminal app. */
-    GFXSTREAM("gfxstream", "gfxstream"),
-
-    /** Some Mali phones abort with Vulkan alone, because the host cannot create a BGRA picture. */
-    GFXSTREAM_GLES("gfxstream", "gfxstream with GLES"),
-    SOFTWARE("software", "software"),
-    MINIMAL("software", "software without network"),
+    GFXSTREAM_TERMINAL("gfxstream", "gfxstream 7 (as in Terminal)", "$COHERENT;$UDMABUF"),
+    SOFTWARE("software", "software", "2d", emptyList()),
+    MINIMAL("software", "software without network", null, emptyList()),
     ;
 
-    val hasGpuDevice get() = this != MINIMAL
-    val hasNetwork get() = this != MINIMAL
+    constructor(param: String, label: String, features: String) :
+        this(param, label, "gfxstream", listOf("gfxstream-vulkan", "gfxstream-composer"), features)
+
+    val isGpu get() = param != "software"
+    val hasGpuDevice get() = crosvmName != null
+    val hasNetwork get() = hasGpuDevice
 }
 
 data class VmSpec(
@@ -52,7 +84,9 @@ data class VmSpec(
 
     val bootParams: List<String>
         get() = listOf(
-            "root=/dev/vda", "rw", "console=ttyS0", "systemd.show_status=1",
+            "root=/dev/vda", "rw", "console=ttyS0",
+            // The serial console is slow, and several starts have to fit into the log.
+            "quiet", "loglevel=4", "systemd.show_status=false",
             // Keeps Linux away from the display memory and everything above it.
             "mem=${displayOffsetMib}M",
             "glassvm.fb=0x${displayAddress.toString(16)}", "glassvm.fbsize=0x${displaySize.toString(16)}",
@@ -105,7 +139,8 @@ class Avf(private val context: Context) {
         // AVF stores the config under the VM's name. The disk is our own file and is not affected.
         runCatching { call(manager, "delete", VM_NAME) }
         val vm = call(manager, "create", VM_NAME, config) ?: throw AvfException("AVF returned no VM")
-        call(vm, "setCallback", Executor { it.run() }, callback(onEvent))
+        val stopReason = CompletableFuture<Int>()
+        call(vm, "setCallback", Executor { it.run() }, callback(onEvent, stopReason))
         try {
             call(vm, "run")
         } catch (e: AvfException) {
@@ -118,7 +153,7 @@ class Avf(private val context: Context) {
             runCatching { call(vm, "close") }
             throw AvfException("AVF ignored the display memory, so there would be no picture")
         }
-        return RunningVm(vm)
+        return RunningVm(vm, stopReason)
     }
 
     private fun buildConfig(spec: VmSpec): Any {
@@ -147,33 +182,19 @@ class Avf(private val context: Context) {
 
     private fun gpuConfig(backend: GpuBackend): Any? {
         val gpu = newBuilder("VirtualMachineCustomImageConfig\$GpuConfig\$Builder")
-        val gfxstream = backend == GpuBackend.GFXSTREAM || backend == GpuBackend.GFXSTREAM_GLES
-        val gles = backend == GpuBackend.VIRGL || backend == GpuBackend.GFXSTREAM_GLES
+        val gles = backend == GpuBackend.VIRGL
         call(gpu, "setRendererUseEgl", gles)
         call(gpu, "setRendererUseGles", gles)
         call(gpu, "setRendererUseGlx", false)
-        call(gpu, "setRendererUseSurfaceless", gles || gfxstream)
-        call(gpu, "setRendererUseVulkan", gfxstream)
-        if (gfxstream) {
-            call(
-                gpu, "setRendererFeatures",
-                "VulkanDisableCoherentMemoryAndEmulate:enabled;" +
-                    "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled",
-            )
-        }
-        val (name, contexts) = when (backend) {
-            GpuBackend.VIRGL -> "virglrenderer" to arrayOf("virgl2")
-            GpuBackend.GFXSTREAM -> "gfxstream" to arrayOf("gfxstream-vulkan", "gfxstream-composer")
-            GpuBackend.GFXSTREAM_GLES -> "gfxstream" to arrayOf("gfxstream-gles", "gfxstream-vulkan", "gfxstream-composer")
-            GpuBackend.SOFTWARE -> "2d" to null
-            GpuBackend.MINIMAL -> error("no GPU device")
-        }
-        call(gpu, "setBackend", name)
-        if (contexts != null) call(gpu, "setContextTypes", contexts)
+        call(gpu, "setRendererUseSurfaceless", backend.isGpu)
+        call(gpu, "setRendererUseVulkan", backend.isGpu && !gles)
+        call(gpu, "setBackend", checkNotNull(backend.crosvmName))
+        if (backend.contexts.isNotEmpty()) call(gpu, "setContextTypes", backend.contexts.toTypedArray())
+        backend.features?.let { call(gpu, "setRendererFeatures", it) }
         return call(gpu, "build")
     }
 
-    private fun callback(onEvent: (String) -> Unit): Any {
+    private fun callback(onEvent: (String) -> Unit, stopReason: CompletableFuture<Int>): Any {
         val type = Class.forName("$PACKAGE.VirtualMachineCallback")
         return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
             when (method.name) {
@@ -181,7 +202,11 @@ class Avf(private val context: Context) {
                 "equals" -> proxy === args?.get(0)
                 "toString" -> "GlassVmCallback"
                 "onError" -> onEvent("AVF error ${args?.get(1)}: ${args?.get(2)}")
-                "onStopped" -> onEvent("VM stopped: ${stopReason(args?.get(1) as? Int)}")
+                "onStopped" -> {
+                    val reason = args?.get(1) as? Int
+                    onEvent("VM stopped: ${describe(reason)}")
+                    stopReason.complete(reason ?: -1)
+                }
                 else -> Unit
             }.takeUnless { it == Unit }
         }
@@ -193,7 +218,7 @@ class Avf(private val context: Context) {
         internal const val PACKAGE = "android.system.virtualmachine"
         private const val CAPABILITY_NON_PROTECTED_VM = 2
 
-        fun stopReason(reason: Int?): String = when (reason) {
+        private fun describe(reason: Int?): String = when (reason) {
             -1 -> "the virtualization service died"
             0 -> "infrastructure error"
             1 -> "killed"
@@ -305,7 +330,7 @@ private class MemoryHook private constructor(private val service: Any) {
 }
 
 /** A VM that was started. All calls may block. */
-class RunningVm(private val vm: Any) {
+class RunningVm(private val vm: Any, private val stopReason: CompletableFuture<Int>) {
     val isRunning: Boolean get() = runCatching { Avf.call(vm, "getStatus") == STATUS_RUNNING }.getOrDefault(false)
 
     fun consoleOutput() = Avf.call(vm, "getConsoleOutput") as FileInputStream
@@ -314,6 +339,10 @@ class RunningVm(private val vm: Any) {
 
     fun connect(port: Long): ParcelFileDescriptor = Avf.call(vm, "connectVsock", port) as ParcelFileDescriptor
 
+    /** Whether the VM, which has ended by itself, was shut down or rebooted from inside Linux. */
+    fun endedCleanly(): Boolean =
+        runCatching { stopReason.get(2, TimeUnit.SECONDS) }.getOrNull() in setOf(REASON_SHUTDOWN, REASON_REBOOT)
+
     /** Like pulling the plug. */
     fun kill() {
         runCatching { Avf.call(vm, "close") }
@@ -321,5 +350,7 @@ class RunningVm(private val vm: Any) {
 
     private companion object {
         const val STATUS_RUNNING = 1
+        const val REASON_SHUTDOWN = 3
+        const val REASON_REBOOT = 5
     }
 }
