@@ -14,7 +14,8 @@ from glassvm_agent import DESKTOP_OK, GPU_INFO, boot_params, classify_renderer  
 
 GPU_TRIED = "/run/glassvm/gpu-tried"
 GPU_START_TIMEOUT = 45
-GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
+# Our build of the driver, see guest/mesa.
+GFXSTREAM_ICD = "/usr/local/share/glassvm/gfxstream_icd.json"
 LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
 # What Mesa's gfxstream driver can offer at most, so that tests on another driver are realistic.
 GFXSTREAM_EXTENSIONS = (
@@ -157,6 +158,8 @@ if gpu_env:
     gpu_env.update({"GLASSVM_VK_LAYER": "1", **LEVELS.get(level, {})})
 if mode == "lavapipe-apps":
     gpu_env.setdefault("GLASSVM_VK_EXTENSIONS", GFXSTREAM_EXTENSIONS)
+    # GPU memory behaves as if the CPU caches were in the way, like on the phone.
+    gpu_env["GLASSVM_VK_SHADOW"] = "1"
 
 
 def is_gpu(renderer):

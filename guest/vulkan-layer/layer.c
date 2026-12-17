@@ -37,6 +37,9 @@ struct instance {
     PFN_vkGetPhysicalDeviceProperties properties;
     PFN_vkGetPhysicalDeviceProperties2 properties2;
     PFN_vkEnumerateDeviceExtensionProperties extensions;
+    bool is_opengl;
+    PFN_vkGetPhysicalDeviceMemoryProperties memory;
+    PFN_vkGetPhysicalDeviceMemoryProperties2 memory2;
     PFN_vkGetPhysicalDeviceFeatures features;
     PFN_vkGetPhysicalDeviceFeatures2 features2;
 };
@@ -95,12 +98,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_instance(const VkInstanceCreateInfo
         .properties = NEXT(vkGetPhysicalDeviceProperties),
         .properties2 = NEXT(vkGetPhysicalDeviceProperties2),
         .extensions = NEXT(vkEnumerateDeviceExtensionProperties),
+        .is_opengl = info->pApplicationInfo && info->pApplicationInfo->pEngineName &&
+                     !strcmp(info->pApplicationInfo->pEngineName, "mesa zink"),
+        .memory = NEXT(vkGetPhysicalDeviceMemoryProperties),
+        .memory2 = NEXT(vkGetPhysicalDeviceMemoryProperties2),
         .features = NEXT(vkGetPhysicalDeviceFeatures),
         .features2 = NEXT(vkGetPhysicalDeviceFeatures2),
     };
     if (!new.properties2)
         new.properties2 = (PFN_vkGetPhysicalDeviceProperties2)get_proc(*out, "vkGetPhysicalDeviceProperties2KHR");
 
+    if (!new.memory2)
+        new.memory2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)get_proc(*out, "vkGetPhysicalDeviceMemoryProperties2KHR");
     if (!new.features2)
         new.features2 = (PFN_vkGetPhysicalDeviceFeatures2)get_proc(*out, "vkGetPhysicalDeviceFeatures2KHR");
 
@@ -139,6 +148,25 @@ static VKAPI_ATTR void VKAPI_CALL get_properties2(VkPhysicalDevice device, VkPhy
     change_properties(&out->properties);
 }
 
+/* See memory.c. Without the flag Mesa's OpenGL driver flushes what it writes and reads. Other programs
+ * may insist on the flag, because Vulkan guarantees such memory, so they still see it. */
+static void change_memory(const struct instance *instance, VkPhysicalDeviceMemoryProperties *memory) {
+    for (uint32_t i = 0; instance->is_opengl && i < memory->memoryTypeCount; i++)
+        memory->memoryTypes[i].propertyFlags &= ~VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
+static VKAPI_ATTR void VKAPI_CALL get_memory(VkPhysicalDevice device, VkPhysicalDeviceMemoryProperties *out) {
+    struct instance instance = find(device);
+    instance.memory(device, out);
+    change_memory(&instance, out);
+}
+
+static VKAPI_ATTR void VKAPI_CALL get_memory2(VkPhysicalDevice device, VkPhysicalDeviceMemoryProperties2 *out) {
+    struct instance instance = find(device);
+    instance.memory2(device, out);
+    change_memory(&instance, &out->memoryProperties);
+}
+
 static VKAPI_ATTR void VKAPI_CALL get_features(VkPhysicalDevice device, VkPhysicalDeviceFeatures *out) {
     find(device).features(device, out);
     if (is_simplified()) out->geometryShader = VK_FALSE;
@@ -164,7 +192,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_device(VkPhysicalDevice gpu, const 
     VkResult result = trace_wanted() ? trace_create_device(create, get_device, gpu, info, allocator, out)
                                      : create(gpu, info, allocator, out);
     if (result != VK_SUCCESS) return result;
-    return memory_add_device(*out, trace_wanted() ? trace_get_device_proc : get_device);
+    return memory_add_device(*out, trace_wanted() ? trace_get_device_proc : get_device, find(gpu).is_opengl);
 }
 
 static bool is_hidden(const char *name) {
@@ -221,6 +249,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL get_instance_proc(VkInstance han
         {"vkGetPhysicalDeviceProperties", (PFN_vkVoidFunction)get_properties},
         {"vkGetPhysicalDeviceProperties2", (PFN_vkVoidFunction)get_properties2},
         {"vkGetPhysicalDeviceProperties2KHR", (PFN_vkVoidFunction)get_properties2},
+        {"vkGetPhysicalDeviceMemoryProperties", (PFN_vkVoidFunction)get_memory},
+        {"vkGetPhysicalDeviceMemoryProperties2", (PFN_vkVoidFunction)get_memory2},
+        {"vkGetPhysicalDeviceMemoryProperties2KHR", (PFN_vkVoidFunction)get_memory2},
         {"vkGetPhysicalDeviceFeatures", (PFN_vkVoidFunction)get_features},
         {"vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)get_features2},
         {"vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)get_features2},

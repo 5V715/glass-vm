@@ -3,6 +3,9 @@
 
 The VM's memory is a file here, so the picture is read the way the Android app reads it: raw
 pixels from the region the guest writes. There is no GPU, so this covers software rendering only.
+
+With "firefox" as argument it checks a web page instead. Firefox then renders like with a GPU, but
+with Mesa's CPU Vulkan driver in place of the phone's.
 """
 import json
 import mmap
@@ -21,7 +24,10 @@ here = pathlib.Path(__file__).parent
 sys.path.insert(0, str(here / "agent"))
 import glassvm_agent as agent  # noqa: E402
 
+FIREFOX = sys.argv[1:] == ["firefox"]
 OUT = here / "out"
+CONSOLE = OUT / ("console-firefox.log" if FIREFOX else "console.log")
+GRAPHICS = "lavapipe-apps glassvm.vk=safe glassvm.gputest=1 printk.devkmsg=on" if FIREFOX else "software"
 MIB = 1 << 20
 MEMORY, REGION, TOP_GAP = 3072 * MIB, 72 * MIB, 4 * MIB
 RAM_BASE = 0x40000000  # QEMU's; crosvm uses 0x80000000
@@ -79,13 +85,13 @@ qemu = subprocess.Popen([
     "-m", str(MEMORY // MIB), "-object", f"memory-backend-file,id=ram,size={MEMORY},mem-path={RAM_FILE},share=on",
     "-nographic", "-kernel", str(OUT / "vmlinuz"), "-initrd", str(OUT / "initrd.img"),
     "-drive", f"file={OUT / 'rootfs.img'},if=virtio,format=raw,snapshot=on",
-    "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M drm_kms_helper.fbdev_emulation=0 glassvm.gpu=software glassvm.xkb=de "
+    "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M drm_kms_helper.fbdev_emulation=0 glassvm.gpu={GRAPHICS} glassvm.xkb=de "
                f"glassvm.listen=tcp glassvm.fb={RAM_BASE + OFFSET:#x} glassvm.fbsize={REGION:#x}",
     "-netdev", f"user,id=n,hostfwd=tcp:127.0.0.1:{agent.CONTROL_PORT}-:{agent.CONTROL_PORT}"
                f",hostfwd=tcp:127.0.0.1:{agent.AUDIO_PORT}-:{agent.AUDIO_PORT}",
     "-device", "virtio-net-pci,netdev=n",
     "-device", "virtio-gpu-pci",  # software mode on the phone also has a plain 2D device
-], stdin=subprocess.DEVNULL, stdout=open(OUT / "console.log", "wb"), stderr=subprocess.STDOUT)
+], stdin=subprocess.DEVNULL, stdout=open(CONSOLE, "wb"), stderr=subprocess.STDOUT)
 errors = []
 
 
@@ -114,9 +120,9 @@ def connect():
 try:
     control, info = connect()
     print("HELLO", info)
-    assert info["accelerated"] is False and info["renderer"] == "software (selected)"
+    assert FIREFOX or (info["accelerated"] is False and info["renderer"] == "software (selected)")
 
-    console = (OUT / "console.log").read_text(errors="replace")
+    console = CONSOLE.read_text(errors="replace")
     assert "GPU memory release: not needed" in console, "the patched GPU driver is not loaded"
 
     def receive():
@@ -133,6 +139,50 @@ try:
 
     def start(width, height):
         agent.write_msg(control, agent.START, struct.pack(">HHH", width, height, 60))
+
+    def firefox():
+        """Opens a page, then moves the pointer across it. The page has to stay as it is."""
+        start(1280, 720)
+        screen.settle()
+        for code, value in ((125, 1), (28, 1), (28, 0), (125, 0)):
+            send((agent.EV_KEY, code, value))
+            time.sleep(0.3)
+        screen.settle()
+        page = ('<body style="margin:0;background:linear-gradient(90deg,#3060c0 50%,#c06030 50%)">'
+                '<h1 style="color:white;font-size:90px">Glass VM</h1></body>')
+        agent.write_msg(control, agent.TEXT, f"echo '{page}' > p.html; GLASSVM_VK_TRACE=firefox-esr firefox-esr --kiosk p.html".encode())
+        time.sleep(5)
+        send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+
+        def page_share(pixels):
+            near = lambda colour: (np.abs(pixels - colour).max(axis=2) <= 8)  # noqa: E731
+            return near((0x30, 0x60, 0xC0))[:, :640].mean() / 2 + near((0xC0, 0x60, 0x30))[:, 640:].mean() / 2
+
+        deadline = time.time() + 600
+        while True:
+            time.sleep(5)
+            check()
+            first = screen.picture("firefox-1.png", (1280, 720))
+            if page_share(first) > 0.85:
+                break
+            assert time.time() < deadline, f"the page covers {page_share(first):.1%} of the picture"
+        time.sleep(10)
+        first = screen.picture("firefox-1.png", (1280, 720))
+        for step in range(60):
+            send((agent.EV_REL, 0, 12 if step % 20 < 10 else -10), (agent.EV_REL, 1, -6 if step < 30 else 6))
+            time.sleep(0.1)
+        time.sleep(5)
+        second = screen.picture("firefox-2.png", (1280, 720))
+        share = changed_share(first, second)
+        print(f"Firefox: the page covers {page_share(second):.1%}, the pointer changed {share:.2%}")
+        assert page_share(second) > 0.85 and share < 0.01, "the page or the pointer is drawn wrong"
+        # The kernel log has each recorded call once per program: first the gears, then Firefox.
+        calls = CONSOLE.read_text(errors="replace").count("vk 0: CreateDevice")
+        assert calls >= 2, "Firefox did not use the GPU"
+
+    if FIREFOX:
+        firefox()
+        sys.exit()
 
     start(960, 540)
     screen.settle()

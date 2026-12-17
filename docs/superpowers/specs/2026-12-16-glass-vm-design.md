@@ -80,7 +80,15 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     `VulkanDisableCoherentMemoryAndEmulate`, which flushes all GPU memory on each submission. With
     external blobs the host never maps that memory, so the flush is invalid. The option is gone now.
     Flushes by programs end in the same invalid call on the host, so the layer does them in the guest.
-    Not confirmed on the phone yet.
+    Confirmed on the phone: "GPU for apps" works since then, with 54 FPS in a first test.
+  - Then windows flickered and showed old content. KVM forces the guest to use the CPU caches for all
+    normal memory (`stage2_has_fwb` in Android's 6.1 kernel), but the Mali GPU reads and writes past
+    them. So the guest has to clean the caches itself. `guest/vulkan-layer/memory.c` does that for
+    OpenGL programs, and a patched Mesa driver (`guest/mesa`) for finished frames. Tests simulate such
+    caches with `GLASSVM_VK_SHADOW=1`.
+  - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
+    for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
+  - "GPU for everything" still crashes when the desktop exports its first buffer.
   - "GPU for apps" is the cautious mode: the desktop is drawn by the CPU, apps render on the GPU and
     pass frames as shared memory.
 - **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.

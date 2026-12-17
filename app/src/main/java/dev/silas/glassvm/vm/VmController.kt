@@ -100,13 +100,12 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
                 log("start failed: $failure")
                 Outcome(answered = false, accelerated = false, clean = false, secondsUp = 0)
             }
+            // Also after a normal end: Android logs there why GPU memory was refused, for example.
+            Thread.sleep(SYSTEM_LOG_DELAY_MS)
+            SystemLog.read(startedAt).forEach { log("system: $it") }
             if (stopRequested) return null
 
             val broken = Fallback.isBroken(backend, outcome)
-            if (broken || !outcome.answered) {
-                Thread.sleep(SYSTEM_LOG_DELAY_MS)
-                SystemLog.read(startedAt).forEach { log("system: $it") }
-            }
             // An exception comes from the app or Android, and says nothing about the GPU mode.
             if (broken && failure == null && settings.graphics == GraphicsChoice.AUTO) store.markBroken(backend.name)
             val next = Fallback.next(candidates, backend, outcome)

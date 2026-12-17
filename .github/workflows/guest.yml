@@ -45,6 +45,10 @@ jobs:
         timeout-minutes: 20
         run: python3 guest/gpu_apps_test.py || { tail -c 6000 guest/out/console-gpu-apps-*.log; exit 1; }
 
+      - name: Firefox test
+        timeout-minutes: 25
+        run: python3 guest/boot_test.py firefox || { tail -c 6000 guest/out/console-firefox.log; exit 1; }
+
       - name: Show the end of the console log
         if: always()
         run: tail -c 12000 guest/out/console.log || true

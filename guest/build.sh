@@ -41,6 +41,11 @@ kernel="$(basename "$(ls -d "$root"/lib/modules/* | sort -V | tail -1)")"
 kernel/build.sh "$kernel" "$root/lib/modules/$kernel/updates/virtio-gpu.ko"
 chroot "$root" depmod "$kernel"
 chroot "$root" modinfo -k "$kernel" -F filename virtio_gpu | grep updates/
+
+driver="$root/usr/local/lib/glassvm/libvulkan_gfxstream.so"
+mesa/build.sh "$(chroot "$root" dpkg-query -W -f '${source:Version}' mesa-vulkan-drivers)" "$driver"
+chroot "$root" ldd "${driver#"$root"}" | tee /dev/stderr | { ! grep 'not found'; }
+
 mount -t proc proc "$root/proc"
 chroot "$root" update-initramfs -u -k "$kernel"
 umount "$root/proc"

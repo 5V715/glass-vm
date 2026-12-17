@@ -6,41 +6,94 @@
  * for memory that the caller has mapped. Android's GPU driver then works on an address it doesn't have.
  *
  * Both sides see the same physical pages, so cleaning the CPU caches here has the same effect.
+ *
+ * It is also necessary. Android's hypervisor forces Linux to use the CPU caches for this memory, but
+ * the Mali GPU of a Pixel reads and writes past them. So no GPU memory is really coherent, whatever
+ * Android's driver says, and layer.c tells Mesa's OpenGL driver so. That driver (zink) was written
+ * for coherent memory and has gaps, which are closed here:
+ * - It reads images back without invalidating the buffer. So after each wait this invalidates the
+ *   buffers that images were copied to.
+ * - It flushes some memory after unmapping it. So memory stays mapped until it is freed.
+ * - It never flushes the upload buffers that it keeps mapped. It invalidates every buffer when mapping
+ *   and flushes it when unmapping, so what was not flushed is still in use and is flushed on each
+ *   submission.
+ * - It flushes more than the buffer. The range is cut here, because flushing 2 MB takes a while.
+ *
+ * For other programs, which rely on coherent memory, everything mapped is cleaned on each submission
+ * and after each wait. That is slow but correct.
+ *
+ * GLASSVM_VK_SHADOW=1 is for tests on other machines. Programs then get a copy of the memory, which
+ * is only updated by these calls, as if the caches never wrote anything back on their own.
  */
+#define _GNU_SOURCE
 #include "memory.h"
 
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_DEVICES 64
+/* Android needs a contiguous list of the pages. Above this size it takes more than 32 KB, and the
+ * kernel gives up early if its memory is fragmented. */
+#define EASY_SIZE (16 << 20)
+#define TRIES 25
 
 struct device {
     void *key;
+    bool is_opengl;
     PFN_vkGetDeviceProcAddr get_proc;
     PFN_vkDestroyDevice destroy;
     PFN_vkAllocateMemory allocate;
     PFN_vkFreeMemory free;
     PFN_vkMapMemory map;
     PFN_vkUnmapMemory unmap;
-    PFN_vkMapMemory2KHR map2;
-    PFN_vkUnmapMemory2KHR unmap2;
+    PFN_vkBindBufferMemory bind;
+    PFN_vkBindBufferMemory2 bind2;
+    PFN_vkDestroyBuffer destroy_buffer;
+    PFN_vkCmdCopyImageToBuffer copy;
+    PFN_vkCmdCopyImageToBuffer2 copy2;
+    PFN_vkWaitSemaphores wait_semaphores;
+    PFN_vkGetSemaphoreCounterValue semaphore_value;
+    PFN_vkWaitForFences wait_fences;
+    PFN_vkGetFenceStatus fence_status;
+    PFN_vkQueueSubmit submit;
+    PFN_vkQueueSubmit2 submit2;
 };
 
+struct buffer;
 struct memory {
     struct memory *next;
+    struct buffer *buffers;
     void *device;
     VkDeviceMemory handle;
     VkDeviceSize size;
-    /* Where offset 0 is or would be. */
+    /* NULL if it was never mapped. */
     char *start;
-    bool mapped;
+    /* For tests: the real memory, and what the copy at start looked like after the last update. */
+    char *real, *before;
 };
 
+struct buffer {
+    struct buffer *next, *next_in_memory;
+    void *device;
+    VkBuffer handle;
+    VkDeviceMemory memory;
+    VkDeviceSize offset, size;
+    bool has_image_data;
+    /* How often it is mapped now, and the part of the memory. */
+    int mapped;
+    VkDeviceSize mapped_start, mapped_end;
+};
+
+#define LISTS 1024
 static struct device devices[MAX_DEVICES];
-static struct memory *memories[1024];
+static struct memory *memories[LISTS];
+static struct buffer *buffers[LISTS];
+static int buffers_with_image_data, mapped_buffers;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void *key_of(const void *handle) { return *(void *const *)handle; }
@@ -54,10 +107,14 @@ static struct device find(VkDevice handle) {
     return result;
 }
 
+static size_t list_of(const void *handle) {
+    uint64_t number = (uint64_t)(uintptr_t)handle;
+    return (number >> 4 ^ number >> 14) % LISTS;
+}
+
 /* The link that points to this memory, or to NULL at the end of its list. Needs the lock. */
 static struct memory **link_to(VkDevice device, VkDeviceMemory handle) {
-    uint64_t number = (uint64_t)(uintptr_t)handle;
-    struct memory **link = &memories[(number >> 4 ^ number >> 14) % (sizeof(memories) / sizeof(*memories))];
+    struct memory **link = &memories[list_of((void *)handle)];
     while (*link && ((*link)->handle != handle || (*link)->device != key_of(device))) link = &(*link)->next;
     return link;
 }
@@ -76,32 +133,123 @@ static void clean_caches(char *start, VkDeviceSize size) {
 #endif
 }
 
-static VkResult clean(VkDevice device, uint32_t count, const VkMappedMemoryRange *ranges) {
-    for (uint32_t i = 0; i < count; i++) {
-        pthread_mutex_lock(&lock);
-        const struct memory *found = *link_to(device, ranges[i].memory);
-        struct memory memory = found ? *found : (struct memory){0};
-        pthread_mutex_unlock(&lock);
-        if (!memory.mapped || ranges[i].offset >= memory.size) continue;
-        VkDeviceSize size = memory.size - ranges[i].offset;
-        if (ranges[i].size < size) size = ranges[i].size;
-        clean_caches(memory.start + ranges[i].offset, size);
-    }
-    return VK_SUCCESS;
+static bool is_shadowed(void) {
+    const char *value = getenv("GLASSVM_VK_SHADOW");
+    return value && *value == '1';
+}
+
+/* Like the hardware: changed bytes are written back, then everything is read again. */
+static void update_copy(const struct memory *memory, VkDeviceSize offset, VkDeviceSize size) {
+    for (VkDeviceSize i = offset; i < offset + size; i++)
+        if (memory->start[i] != memory->before[i]) memory->real[i] = memory->start[i];
+    memcpy(memory->start + offset, memory->real + offset, size);
+    memcpy(memory->before + offset, memory->start + offset, size);
+}
+
+/* Needs the lock. */
+static void clean_range(VkDevice device, VkDeviceMemory handle, VkDeviceSize offset, VkDeviceSize size) {
+    const struct memory *memory = *link_to(device, handle);
+    if (!memory || !memory->start || offset >= memory->size) return;
+    if (size > memory->size - offset) size = memory->size - offset;
+    if (memory->real) update_copy(memory, offset, size);
+    else clean_caches(memory->start + offset, size);
+}
+
+/* The buffer that this range starts in. Needs the lock. */
+static struct buffer *buffer_at(VkDevice device, const VkMappedMemoryRange *range) {
+    const struct memory *memory = *link_to(device, range->memory);
+    struct buffer *buffer = memory ? memory->buffers : NULL;
+    while (buffer && (range->offset < buffer->offset || range->offset >= buffer->offset + buffer->size))
+        buffer = buffer->next_in_memory;
+    return buffer;
+}
+
+static void forget_mapping(struct buffer *buffer) {
+    if (buffer->mapped) mapped_buffers--;
+    buffer->mapped = 0;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL flush(VkDevice device, uint32_t count, const VkMappedMemoryRange *ranges) {
-    return clean(device, count, ranges);
+    bool is_opengl = find(device).is_opengl;
+    pthread_mutex_lock(&lock);
+    for (uint32_t i = 0; i < count; i++) {
+        struct buffer *buffer = is_opengl ? buffer_at(device, &ranges[i]) : NULL;
+        VkDeviceSize size = ranges[i].size;
+        if (buffer) {
+            VkDeviceSize rest = buffer->offset + buffer->size - ranges[i].offset;
+            if (size > rest) size = rest;
+            if (buffer->mapped == 1) forget_mapping(buffer);
+            else if (buffer->mapped) buffer->mapped--;
+        }
+        clean_range(device, ranges[i].memory, ranges[i].offset, size);
+    }
+    pthread_mutex_unlock(&lock);
+    return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL invalidate(VkDevice device, uint32_t count, const VkMappedMemoryRange *ranges) {
-    return clean(device, count, ranges);
+    bool is_opengl = find(device).is_opengl;
+    pthread_mutex_lock(&lock);
+    for (uint32_t i = 0; i < count; i++) {
+        VkDeviceSize start = ranges[i].offset, end = ranges[i].size == VK_WHOLE_SIZE ? VK_WHOLE_SIZE : start + ranges[i].size;
+        clean_range(device, ranges[i].memory, start, ranges[i].size);
+        struct buffer *buffer = is_opengl ? buffer_at(device, &ranges[i]) : NULL;
+        if (!buffer) continue;
+        if (end > buffer->offset + buffer->size) end = buffer->offset + buffer->size;
+        if (!buffer->mapped) {
+            mapped_buffers++;
+            buffer->mapped_start = start;
+            buffer->mapped_end = end;
+        }
+        buffer->mapped++;
+        if (start < buffer->mapped_start) buffer->mapped_start = start;
+        if (end > buffer->mapped_end) buffer->mapped_end = end;
+    }
+    pthread_mutex_unlock(&lock);
+    return VK_SUCCESS;
+}
+
+/* Needs the lock. */
+static void clean_everything(VkDevice device) {
+    for (int i = 0; i < LISTS; i++)
+        for (struct memory *memory = memories[i]; memory; memory = memory->next)
+            if (memory->start && memory->device == key_of(device)) clean_range(device, memory->handle, 0, memory->size);
+}
+
+/* A queue has the same dispatch pointer as its device, so it also works as a key. */
+static struct device before_submit(VkQueue queue) {
+    VkDevice device = (VkDevice)queue;
+    struct device next = find(device);
+    pthread_mutex_lock(&lock);
+    if (!next.is_opengl) clean_everything(device);
+    for (int i = 0; mapped_buffers && i < LISTS; i++)
+        for (struct buffer *buffer = buffers[i]; buffer; buffer = buffer->next)
+            if (buffer->mapped && buffer->device == key_of(device))
+                clean_range(device, buffer->memory, buffer->mapped_start, buffer->mapped_end - buffer->mapped_start);
+    pthread_mutex_unlock(&lock);
+    return next;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo *infos, VkFence fence) {
+    return before_submit(queue).submit(queue, count, infos, fence);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL submit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *infos, VkFence fence) {
+    return before_submit(queue).submit2(queue, count, infos, fence);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL allocate(VkDevice device, const VkMemoryAllocateInfo *info,
                                                const VkAllocationCallbacks *allocator, VkDeviceMemory *out) {
     struct device next = find(device);
     VkResult result = next.allocate(device, info, allocator, out);
+    int tries = 1;
+    for (; result == VK_ERROR_OUT_OF_HOST_MEMORY && info->allocationSize > EASY_SIZE && tries < TRIES; tries++) {
+        usleep(10000);
+        result = next.allocate(device, info, allocator, out);
+    }
+    if (tries > 1)
+        fprintf(stderr, "glassvm: %llu bytes of GPU memory: %s after %d tries\n", (unsigned long long)info->allocationSize,
+                result == VK_SUCCESS ? "allocated" : "failed", tries);
     if (result != VK_SUCCESS) return result;
     struct memory *memory = malloc(sizeof(*memory));
     if (!memory) {
@@ -117,44 +265,173 @@ static VKAPI_ATTR VkResult VKAPI_CALL allocate(VkDevice device, const VkMemoryAl
     return VK_SUCCESS;
 }
 
+static void drop_memory(struct memory *memory) {
+    if (memory && memory->real) {
+        free(memory->start);
+        free(memory->before);
+    }
+    free(memory);
+}
+
 static VKAPI_ATTR void VKAPI_CALL free_memory(VkDevice device, VkDeviceMemory handle, const VkAllocationCallbacks *allocator) {
     pthread_mutex_lock(&lock);
     struct memory **link = link_to(device, handle), *memory = *link;
     if (memory) *link = memory->next;
+    drop_memory(memory);
     pthread_mutex_unlock(&lock);
-    free(memory);
     find(device).free(device, handle, allocator);
-}
-
-static void set_mapped(VkDevice device, VkDeviceMemory handle, char *start) {
-    pthread_mutex_lock(&lock);
-    struct memory *memory = *link_to(device, handle);
-    if (memory) memory->start = start, memory->mapped = start != NULL;
-    pthread_mutex_unlock(&lock);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL map(VkDevice device, VkDeviceMemory handle, VkDeviceSize offset, VkDeviceSize size,
                                           VkMemoryMapFlags flags, void **out) {
-    VkResult result = find(device).map(device, handle, offset, size, flags, out);
-    if (result == VK_SUCCESS) set_mapped(device, handle, (char *)*out - offset);
+    (void)size;
+    struct device next = find(device);
+    VkResult result = VK_SUCCESS;
+    pthread_mutex_lock(&lock);
+    struct memory *memory = *link_to(device, handle);
+    void *start = NULL;
+    if (!memory) result = VK_ERROR_MEMORY_MAP_FAILED;
+    else if (!memory->start) result = next.map(device, handle, 0, VK_WHOLE_SIZE, flags, &start);
+    if (start && is_shadowed()) {
+        memory->real = start;
+        memory->start = aligned_alloc(4096, (memory->size + 4095) & ~4095ull);
+        memory->before = malloc(memory->size);
+        memcpy(memory->start, start, memory->size);
+        memcpy(memory->before, start, memory->size);
+    } else if (start) {
+        memory->start = start;
+        /* The caches may still know what the pages contained before. */
+        clean_caches(start, memory->size);
+    }
+    if (result == VK_SUCCESS) *out = memory->start + offset;
+    pthread_mutex_unlock(&lock);
     return result;
 }
 
-static VKAPI_ATTR void VKAPI_CALL unmap(VkDevice device, VkDeviceMemory handle) {
-    set_mapped(device, handle, NULL);
-    find(device).unmap(device, handle);
-}
+static VKAPI_ATTR void VKAPI_CALL unmap(VkDevice device, VkDeviceMemory handle) { (void)device, (void)handle; }
 
 static VKAPI_ATTR VkResult VKAPI_CALL map2(VkDevice device, const VkMemoryMapInfoKHR *info, void **out) {
-    VkResult result = find(device).map2(device, info, out);
-    if (result == VK_SUCCESS) set_mapped(device, info->memory, (char *)*out - info->offset);
-    return result;
+    return map(device, info->memory, info->offset, info->size, info->flags, out);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL unmap2(VkDevice device, const VkMemoryUnmapInfoKHR *info) {
-    set_mapped(device, info->memory, NULL);
-    return find(device).unmap2(device, info);
+    (void)device, (void)info;
+    return VK_SUCCESS;
 }
+
+/* ---------------------------------------------------------------- images copied to buffers */
+
+static struct buffer **link_to_buffer(void *device_key, VkBuffer handle) {
+    struct buffer **link = &buffers[list_of((void *)handle)];
+    while (*link && ((*link)->handle != handle || (*link)->device != device_key)) link = &(*link)->next;
+    return link;
+}
+
+static void remember(VkDevice device, VkBuffer handle, VkDeviceMemory memory, VkDeviceSize offset) {
+    PFN_vkGetBufferMemoryRequirements get =
+        (PFN_vkGetBufferMemoryRequirements)find(device).get_proc(device, "vkGetBufferMemoryRequirements");
+    VkMemoryRequirements needs;
+    get(device, handle, &needs);
+    struct buffer *buffer = malloc(sizeof(*buffer));
+    if (!buffer) return;
+    *buffer = (struct buffer){.device = key_of(device), .handle = handle, .memory = memory, .offset = offset, .size = needs.size};
+    pthread_mutex_lock(&lock);
+    struct buffer **link = &buffers[list_of((void *)handle)];
+    buffer->next = *link;
+    *link = buffer;
+    struct memory *owner = *link_to(device, memory);
+    if (owner) {
+        buffer->next_in_memory = owner->buffers;
+        owner->buffers = buffer;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bind(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize offset) {
+    VkResult result = find(device).bind(device, buffer, memory, offset);
+    if (result == VK_SUCCESS) remember(device, buffer, memory, offset);
+    return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bind2(VkDevice device, uint32_t count, const VkBindBufferMemoryInfo *infos) {
+    VkResult result = find(device).bind2(device, count, infos);
+    for (uint32_t i = 0; result == VK_SUCCESS && i < count; i++)
+        remember(device, infos[i].buffer, infos[i].memory, infos[i].memoryOffset);
+    return result;
+}
+
+static VKAPI_ATTR void VKAPI_CALL destroy_buffer(VkDevice device, VkBuffer handle, const VkAllocationCallbacks *allocator) {
+    pthread_mutex_lock(&lock);
+    struct buffer **link = link_to_buffer(key_of(device), handle), *buffer = *link;
+    if (buffer) {
+        *link = buffer->next;
+        buffers_with_image_data -= buffer->has_image_data;
+        forget_mapping(buffer);
+        struct memory *owner = *link_to(device, buffer->memory);
+        for (struct buffer **at = owner ? &owner->buffers : NULL; at && *at; at = &(*at)->next_in_memory)
+            if (*at == buffer) {
+                *at = buffer->next_in_memory;
+                break;
+            }
+    }
+    pthread_mutex_unlock(&lock);
+    free(buffer);
+    find(device).destroy_buffer(device, handle, allocator);
+}
+
+static void will_get_image_data(VkCommandBuffer commands, VkBuffer handle) {
+    pthread_mutex_lock(&lock);
+    struct buffer *buffer = *link_to_buffer(key_of(commands), handle);
+    if (buffer && !buffer->has_image_data) {
+        buffer->has_image_data = true;
+        buffers_with_image_data++;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static VKAPI_ATTR void VKAPI_CALL copy(VkCommandBuffer commands, VkImage image, VkImageLayout layout, VkBuffer buffer,
+                                       uint32_t count, const VkBufferImageCopy *regions) {
+    will_get_image_data(commands, buffer);
+    find((VkDevice)commands).copy(commands, image, layout, buffer, count, regions);
+}
+
+static VKAPI_ATTR void VKAPI_CALL copy2(VkCommandBuffer commands, const VkCopyImageToBufferInfo2 *info) {
+    will_get_image_data(commands, info->dstBuffer);
+    find((VkDevice)commands).copy2(commands, info);
+}
+
+/* The GPU has finished something. It is not known what, so this repeats for as long as a buffer lives. */
+static VkResult after_wait(VkDevice device, VkResult result) {
+    if (result != VK_SUCCESS) return result;
+    bool is_opengl = find(device).is_opengl;
+    pthread_mutex_lock(&lock);
+    if (!is_opengl) clean_everything(device);
+    for (int i = 0; buffers_with_image_data && i < LISTS; i++)
+        for (struct buffer *buffer = buffers[i]; buffer; buffer = buffer->next)
+            if (buffer->has_image_data && buffer->device == key_of(device))
+                clean_range(device, buffer->memory, buffer->offset, buffer->size);
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL wait_semaphores(VkDevice device, const VkSemaphoreWaitInfo *info, uint64_t timeout) {
+    return after_wait(device, find(device).wait_semaphores(device, info, timeout));
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL semaphore_value(VkDevice device, VkSemaphore semaphore, uint64_t *value) {
+    return after_wait(device, find(device).semaphore_value(device, semaphore, value));
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL wait_fences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 all,
+                                                  uint64_t timeout) {
+    return after_wait(device, find(device).wait_fences(device, count, fences, all, timeout));
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fence_status(VkDevice device, VkFence fence) {
+    return after_wait(device, find(device).fence_status(device, fence));
+}
+
+/* ---------------------------------------------------------------- devices */
 
 static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice device, const VkAllocationCallbacks *allocator) {
     if (!device) return;
@@ -162,7 +439,18 @@ static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice device, const VkAllocationCal
     pthread_mutex_lock(&lock);
     for (int i = 0; i < MAX_DEVICES; i++)
         if (devices[i].key == next.key) devices[i].key = NULL;
-    for (size_t i = 0; i < sizeof(memories) / sizeof(*memories); i++)
+    for (size_t i = 0; i < LISTS; i++) {
+        for (struct buffer **link = &buffers[i]; *link;) {
+            struct buffer *buffer = *link;
+            if (buffer->device != next.key) {
+                link = &buffer->next;
+                continue;
+            }
+            *link = buffer->next;
+            buffers_with_image_data -= buffer->has_image_data;
+            forget_mapping(buffer);
+            free(buffer);
+        }
         for (struct memory **link = &memories[i]; *link;) {
             struct memory *memory = *link;
             if (memory->device != next.key) {
@@ -170,27 +458,37 @@ static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice device, const VkAllocationCal
                 continue;
             }
             *link = memory->next;
-            free(memory);
+            drop_memory(memory);
         }
+    }
     pthread_mutex_unlock(&lock);
     next.destroy(device, allocator);
 }
 
-VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc) {
+VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc, bool is_opengl) {
 #define NEXT(name) (PFN_##name) get_proc(handle, #name)
+#define NEXT2(name) (PFN_##name)(get_proc(handle, #name) ? get_proc(handle, #name) : get_proc(handle, #name "KHR"))
     struct device new = {
         .key = key_of(handle),
+        .is_opengl = is_opengl,
         .get_proc = get_proc,
         .destroy = NEXT(vkDestroyDevice),
         .allocate = NEXT(vkAllocateMemory),
         .free = NEXT(vkFreeMemory),
         .map = NEXT(vkMapMemory),
         .unmap = NEXT(vkUnmapMemory),
-        .map2 = (PFN_vkMapMemory2KHR)get_proc(handle, "vkMapMemory2"),
-        .unmap2 = (PFN_vkUnmapMemory2KHR)get_proc(handle, "vkUnmapMemory2"),
+        .bind = NEXT(vkBindBufferMemory),
+        .bind2 = NEXT2(vkBindBufferMemory2),
+        .destroy_buffer = NEXT(vkDestroyBuffer),
+        .copy = NEXT(vkCmdCopyImageToBuffer),
+        .copy2 = NEXT2(vkCmdCopyImageToBuffer2),
+        .wait_semaphores = NEXT2(vkWaitSemaphores),
+        .semaphore_value = NEXT2(vkGetSemaphoreCounterValue),
+        .wait_fences = NEXT(vkWaitForFences),
+        .fence_status = NEXT(vkGetFenceStatus),
+        .submit = NEXT(vkQueueSubmit),
+        .submit2 = NEXT2(vkQueueSubmit2),
     };
-    if (!new.map2) new.map2 = NEXT(vkMapMemory2KHR);
-    if (!new.unmap2) new.unmap2 = NEXT(vkUnmapMemory2KHR);
     bool stored = false;
     pthread_mutex_lock(&lock);
     for (int i = 0; i < MAX_DEVICES && !stored; i++)
@@ -216,6 +514,22 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL memory_get_device_proc(VkDevice handle,
         {"vkMapMemory2KHR", (PFN_vkVoidFunction)map2},
         {"vkUnmapMemory2", (PFN_vkVoidFunction)unmap2},
         {"vkUnmapMemory2KHR", (PFN_vkVoidFunction)unmap2},
+        {"vkBindBufferMemory", (PFN_vkVoidFunction)bind},
+        {"vkBindBufferMemory2", (PFN_vkVoidFunction)bind2},
+        {"vkBindBufferMemory2KHR", (PFN_vkVoidFunction)bind2},
+        {"vkDestroyBuffer", (PFN_vkVoidFunction)destroy_buffer},
+        {"vkCmdCopyImageToBuffer", (PFN_vkVoidFunction)copy},
+        {"vkCmdCopyImageToBuffer2", (PFN_vkVoidFunction)copy2},
+        {"vkCmdCopyImageToBuffer2KHR", (PFN_vkVoidFunction)copy2},
+        {"vkWaitSemaphores", (PFN_vkVoidFunction)wait_semaphores},
+        {"vkWaitSemaphoresKHR", (PFN_vkVoidFunction)wait_semaphores},
+        {"vkGetSemaphoreCounterValue", (PFN_vkVoidFunction)semaphore_value},
+        {"vkGetSemaphoreCounterValueKHR", (PFN_vkVoidFunction)semaphore_value},
+        {"vkWaitForFences", (PFN_vkVoidFunction)wait_fences},
+        {"vkGetFenceStatus", (PFN_vkVoidFunction)fence_status},
+        {"vkQueueSubmit", (PFN_vkVoidFunction)submit},
+        {"vkQueueSubmit2", (PFN_vkVoidFunction)submit2},
+        {"vkQueueSubmit2KHR", (PFN_vkVoidFunction)submit2},
         {"vkFlushMappedMemoryRanges", (PFN_vkVoidFunction)flush},
         {"vkInvalidateMappedMemoryRanges", (PFN_vkVoidFunction)invalidate},
     };

@@ -9,7 +9,7 @@
     if (!(condition)) return printf("failed: %s (line %d)\n", #condition, __LINE__), 1
 
 static char storage[2][8192];
-static int allocated, forwarded, destroyed;
+static int allocated, forwarded, destroyed, maps;
 
 static VkResult allocate(VkDevice d, const VkMemoryAllocateInfo *i, const VkAllocationCallbacks *a, VkDeviceMemory *out) {
     (void)d, (void)i, (void)a;
@@ -19,6 +19,7 @@ static VkResult allocate(VkDevice d, const VkMemoryAllocateInfo *i, const VkAllo
 }
 static VkResult map(VkDevice d, VkDeviceMemory m, VkDeviceSize o, VkDeviceSize s, VkMemoryMapFlags f, void **out) {
     (void)d, (void)s, (void)f;
+    maps++;
     *out = storage[(uintptr_t)m - 1] + o;
     return VK_SUCCESS;
 }
@@ -40,7 +41,7 @@ int main(void) {
     void *table = NULL;
     void *object = &table;
     VkDevice device = (VkDevice)&object;
-    CHECK(memory_add_device(device, (PFN_vkGetDeviceProcAddr)get_proc) == VK_SUCCESS);
+    CHECK(memory_add_device(device, (PFN_vkGetDeviceProcAddr)get_proc, true) == VK_SUCCESS);
 #define GET(name) PFN_##name name = (PFN_##name)memory_get_device_proc(device, #name)
     GET(vkAllocateMemory);
     GET(vkMapMemory);
@@ -69,7 +70,9 @@ int main(void) {
     CHECK(vkInvalidateMappedMemoryRanges(device, 4, ranges) == VK_SUCCESS);
     CHECK(storage[0][4096] == 1 && storage[0][8191] == 1 && storage[1][4100] == 2);
 
+    /* The driver keeps the mapping. */
     vkUnmapMemory(device, memory[0]);
+    CHECK(vkMapMemory(device, memory[0], 10, 20, 0, &at) == VK_SUCCESS && at == storage[0] + 10 && maps == 2);
     CHECK(vkFlushMappedMemoryRanges(device, 1, ranges) == VK_SUCCESS);
     vkFreeMemory(device, memory[0], NULL);
     CHECK(vkFlushMappedMemoryRanges(device, 2, ranges) == VK_SUCCESS);
