@@ -60,7 +60,7 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   18 AUDIO messages over vsock 7001. An empty one means silence. The app plays them with an AudioTrack.
   AVF's own sound device was not used: it needs a second crosvm process, and if that fails the VM
   does not start.
-- **Graphics:** Auto goes through VirGL, three gfxstream modes and software until one works. A GPU mode
+- **Graphics:** Auto goes through VirGL, four gfxstream modes and software until one works. A GPU mode
   counts only if Linux reports the GPU as its renderer and the VM survives. Failures are remembered per
   Android build and app version. Found on a Pixel 9a with Android 17 (December 2026):
   - No VirGL in its crosvm ("invalid rutabaga build parameters").
@@ -73,10 +73,12 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     pins a page on first access, ignores unmaps and refuses to delete memory slots. A reused address
     still shows the guest the old page. The guest's `virtio_gpu` is therefore patched (`guest/kernel`)
     to give pages back with the `MEM_RELINQUISH` hypercall when GPU memory is freed.
-  - With that, GPU programs run, but crosvm dies with SIGSEGV when the desktop starts on the GPU. Likely
-    cause, not proven: a shared (dma-buf) image is backed by an Android hardware buffer with another
-    layout. "GPU for apps" avoids such images: the desktop is drawn by the CPU, apps render on the GPU
-    and pass frames as shared memory. A Vulkan layer (`guest/vulkan-layer`) hides the extensions.
+  - With that, GPU programs start, but crosvm dies with SIGSEGV when one draws for the first time, the
+    desktop as well as a test program without shared GPU buffers. Suspected, not proven: Mesa's zink
+    uses Vulkan 1.3 features and SPIR-V 1.6, which other projects found to crash Mali's compiler. So a
+    Vulkan layer (`guest/vulkan-layer`) reports Vulkan 1.1, and records the calls before a crash.
+  - "GPU for apps" is the cautious mode: the desktop is drawn by the CPU, apps render on the GPU and
+    pass frames as shared memory.
 - **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.
 - **Image:** `glass-vm-guest.zip` with `vmlinuz`, `initrd.img`, `rootfs.img`, built by CI and imported
   with the file picker. The repo is private, so the app cannot download it itself.
