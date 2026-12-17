@@ -42,12 +42,6 @@ FULL_REDRAW = {"gfx.webrender.max-partial-present-rects": 0, "gfx.webrender.allo
 WAYS = {
     SOFTWARE: ({"gfx.webrender.software": True}, {"MOZ_WEBRENDER": None}),
     "gpu": ({}, {}),
-    "full-redraw": (FULL_REDRAW, {}),
-    "gles": ({"gfx.egl.prefer-gles.enabled": True}, {}),
-    "plain-shaders": ({"gfx.webrender.use-optimized-shaders": False}, {}),
-    "no-pbo": ({"gfx.webrender.pbo-uploads": False}, {}),
-    "vulkan-all": ({}, {"GLASSVM_VK_LEVEL": None}),
-    "clean-all": ({}, {"GLASSVM_VK_CLEAN": "all"}),
     "cautious": ({**FULL_REDRAW, "gfx.webrender.pbo-uploads": False, "gfx.webrender.use-optimized-shaders": False},
                  {"GLASSVM_VK_CLEAN": "all", "ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync",
                   "GALLIUM_THREAD": "0", "mesa_glthread": "false"}),
@@ -85,10 +79,10 @@ def lines(function, preferences):
     return "".join(f"{function}({json.dumps(name)}, {json.dumps(value)});\n" for name, value in preferences.items())
 
 
-def start(way, profile, url):
+def start(way, profile, url, **more):
     (pathlib.Path(profile) / "user.js").write_text(
         lines("user_pref", {**QUIET, "gfx.webrender.software": False, **WAYS[way][0]}))
-    return subprocess.Popen([BROWSER, "--no-remote", "--profile", profile, "--kiosk", url], env=environment(way),
+    return subprocess.Popen([BROWSER, "--no-remote", "--profile", profile, "--kiosk", url], env={**environment(way), **more},
                             stdin=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -141,11 +135,11 @@ class Picture:
             time.sleep(0.01)
 
 
-def draw(way, url, done, limit):
+def draw(way, url, done, limit, **more):
     """Returns the finished page, or None if Firefox did not get that far."""
     done.clear()
     with tempfile.TemporaryDirectory(prefix="firefox-test-", ignore_cleanup_errors=True) as profile:
-        process = start(way, profile, url)
+        process = start(way, profile, url, **more)
         try:
             finished = done.wait(limit)
             time.sleep(0.5)
@@ -192,7 +186,7 @@ def test():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
-    say("starts, this takes a minute or two")
+    say("starts, this takes about a minute")
     begin = time.time()
     reference, picture = draw(SOFTWARE, url, done, 240)
     if reference is None:
@@ -218,6 +212,9 @@ def test():
             state["tried"][way] = 1.0
         save(state)
     good = [way for way in WAYS if isinstance(state["tried"].get(way), float) and state["tried"][way] <= MAX_WRONG]
+    if not good:
+        say("records how Firefox uses the GPU")
+        draw("gpu", url, done, limit, GLASSVM_VK_TRACE="firefox-esr", GLASSVM_VK_TRACE_LINES="1500")
     state["chosen"] = good[0] if good else SOFTWARE
     save(state)
     say("chosen:", state["chosen"])

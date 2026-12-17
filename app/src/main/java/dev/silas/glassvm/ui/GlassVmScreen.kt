@@ -135,7 +135,8 @@ private fun GraphicsLine(state: VmState) {
         is VmState.Booting -> "Trying ${state.gpu.label} graphics" to false
         is VmState.Running -> {
             val guest = state.guest ?: return
-            if (guest.accelerated) "GPU: ${guest.renderer}" to false
+            if (guest.isOld) "The Linux image is older than the app. Please import the new one." to true
+            else if (guest.accelerated) "GPU: ${guest.renderer}" to false
             else "No GPU acceleration: ${guest.renderer}" to true
         }
         VmState.Stopping -> return

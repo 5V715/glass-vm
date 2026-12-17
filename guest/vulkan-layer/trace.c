@@ -21,8 +21,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define LINES 500
-#define SHADERS_IN_FULL 4
+#define LINES limit_of("GLASSVM_VK_TRACE_LINES", 500)
+#define SHADERS_IN_FULL limit_of("GLASSVM_VK_TRACE_SHADERS", 0)
 #define U(x) ((unsigned)(x))
 
 static PFN_vkGetDeviceProcAddr next_get_device_proc;
@@ -32,6 +32,11 @@ static atomic_int lines, shaders;
 int trace_wanted(void) {
     const char *value = getenv("GLASSVM_VK_TRACE");
     return value && *value && (!strcmp(value, "1") || !strcmp(value, "stderr") || !strcmp(value, program_invocation_short_name));
+}
+
+static int limit_of(const char *name, int otherwise) {
+    const char *value = getenv(name);
+    return value ? atoi(value) : otherwise;
 }
 
 static bool active(void) { return atomic_load(&lines) < LINES; }

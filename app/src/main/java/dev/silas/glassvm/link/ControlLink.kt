@@ -8,7 +8,14 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** What the guest says about itself once its desktop is up. */
-data class GuestInfo(val renderer: String, val accelerated: Boolean)
+data class GuestInfo(val renderer: String, val accelerated: Boolean, val version: Int) {
+    val isOld get() = version < NEEDED_VERSION
+
+    companion object {
+        /** The content of guest/overlay/etc/glassvm/version. */
+        const val NEEDED_VERSION = 10
+    }
+}
 
 /** Input, text and shutdown requests for the guest. Reconnects between [start] and [close]. */
 class ControlLink(
@@ -77,7 +84,7 @@ class ControlLink(
         queue.clear()
         connected = true
         // Called before anything is sent, so the owner can queue the state the guest has to know first.
-        onGuest(GuestInfo(info.optString("renderer", "unknown"), info.optBoolean("accelerated")))
+        onGuest(GuestInfo(info.optString("renderer", "unknown"), info.optBoolean("accelerated"), info.optInt("version")))
 
         val reader = thread(name = "control-link-reader", isDaemon = true) {
             runCatching {

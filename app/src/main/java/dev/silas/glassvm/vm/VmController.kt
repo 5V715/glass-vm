@@ -149,7 +149,8 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
                 if (guest != null) {
                     if (guestInfo.compareAndSet(null, guest)) answeredAt.set(System.nanoTime())
                     if (!rejected()) displayMode?.let(::sendDisplayMode)
-                    log("Linux is up, renderer: ${guest.renderer}")
+                    log("Linux is up, renderer: ${guest.renderer}, image ${guest.version}")
+                    if (guest.isOld) log("The Linux image is older than the app. Import the one that came with it.")
                 }
                 mutableState.update {
                     val active = it is VmState.Booting || it is VmState.Running

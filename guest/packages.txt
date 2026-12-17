@@ -9,7 +9,6 @@ fonts-dejavu-core
 fonts-noto-color-emoji
 foot
 fuzzel
-glmark2-es2-wayland
 grim
 initramfs-tools
 iproute2
@@ -19,6 +18,7 @@ labwc
 less
 libasound2-plugins
 libegl1
+libgles2
 libgl1-mesa-dri
 libgles2
 libpam-systemd

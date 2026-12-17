@@ -40,8 +40,8 @@ def test(level, end="GPU test survived\n", limit=300):
         pieces = re.findall(rf"png {name} (\d+) ([A-Za-z0-9+/=]+)", text)
         (OUT / f"way-{name}.png").write_bytes(base64.b64decode("".join(piece for _, piece in pieces) + "==="))
     if "Firefox" in end:
-        print(*[line for line in lines if "Firefox" in line or "checked" in line or "checks" in line], sep="\n")
-        return bool(re.search(r"test: gpu: 0\.\d+% wrong\s", text)) and "chosen: gpu" in text
+        print(*[line for line in lines if "Firefox" in line or "gltest" in line], sep="\n")
+        return bool(re.search(r"test: gpu: 0\.\d+% wrong\s", text)) and "chosen: gpu" in text and "gltest gles: finished, 0" in text and "gltest gl: finished, 0" in text
     calls = [line for line in text.splitlines() if "] vk " in line]
     print(f"---- {level}", *lines, f"{len(calls)} recorded calls, for example:", *calls[:3], sep="\n")
     print(*[line for line in calls if "CreateShaderModule bytes" in line][:2], sep="\n")

@@ -12,8 +12,8 @@ GLASSVM_VK_TRACE=1 timeout 5 es2gears_wayland > /dev/null
 echo "glassvm: GPU test survived the first frames"
 timeout "${seconds:-7}" stdbuf -oL es2gears_wayland
 echo "glassvm: GPU test survived"
-# Compares what the GPU draws with what it should draw.
-timeout 180 glmark2-es2-wayland --validate 2>&1 | grep 'Validation: [FU]\|rror' | sed 's/^/glassvm: checked: /'
+# Draws with single features and compares the pixels with the right ones.
+for api in gles gl; do timeout 60 glassvm-gltest $api 2>&1 | grep gltest; done
 echo "glassvm: checks finished"
 glassvm-firefox --test
 mkdir -p "$(dirname "$done")"

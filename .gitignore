@@ -11,3 +11,5 @@ build/
 .cxx/
 /guest/vulkan-layer/*.so
 /guest/vulkan-layer/memory_test
+/guest/gltest/glassvm-gltest
+/guest/gltest/xdg-shell-*

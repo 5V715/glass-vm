@@ -162,6 +162,15 @@ if mode == "lavapipe-apps":
     gpu_env["GLASSVM_VK_SHADOW"] = "1"
 
 
+def image_version():
+    """The app compares this with the version it needs."""
+    try:
+        with open("/etc/glassvm/version") as file:
+            return int(file.read())
+    except (OSError, ValueError):
+        return 0
+
+
 def is_gpu(renderer):
     return classify_renderer(renderer) or (mode == "lavapipe-apps" and "zink" in renderer)
 
@@ -189,7 +198,7 @@ else:
     env.update({"LIBGL_ALWAYS_SOFTWARE": "1"})
 
 with open(GPU_INFO, "w") as file:
-    json.dump({"mode": mode, "renderer": renderer, "accelerated": accelerated}, file)
+    json.dump({"mode": mode, "renderer": renderer, "accelerated": accelerated, "version": image_version()}, file)
 print(f"glassvm: mode={mode} vk={level} accelerated={accelerated} renderer={renderer}", flush=True)
 print(f"glassvm: GPU memory release: {page_release()}", flush=True)
 

@@ -23,7 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm ipxe-qemu python3-numpy python3-pil \
-            mmdebstrap debian-archive-keyring gcc libwayland-dev libwayland-bin pkg-config libvulkan-dev
+            mmdebstrap debian-archive-keyring gcc libwayland-dev libwayland-bin pkg-config libvulkan-dev \
+            libegl-dev libgles-dev wayland-protocols
 
       - name: Agent tests
         working-directory: guest/agent

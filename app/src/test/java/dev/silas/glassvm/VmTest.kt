@@ -60,6 +60,13 @@ class FallbackTest {
     }
 
     @Test
+    fun `the app asks for the Linux image it was built with`() {
+        val image = java.io.File("../guest/overlay/etc/glassvm/version").readText().trim().toInt()
+        assertEquals(dev.silas.glassvm.link.GuestInfo.NEEDED_VERSION, image)
+        assertTrue(dev.silas.glassvm.link.GuestInfo("", true, image - 1).isOld)
+    }
+
+    @Test
     fun `only the mode without a GPU device gives up the network`() {
         // crosvm on the Pixel 9a rejects --net unless the config has a GPU device.
         assertEquals(listOf(GpuBackend.MINIMAL), all.filter { !it.hasNetwork })
