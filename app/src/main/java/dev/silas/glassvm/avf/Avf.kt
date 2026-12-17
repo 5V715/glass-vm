@@ -179,6 +179,7 @@ class Avf(private val context: Context) {
             -1 -> "the virtualization service died"
             0 -> "infrastructure error"
             1 -> "killed"
+            2 -> "the VM monitor exited with an error"
             3 -> "shut down"
             4 -> "failed to start"
             5 -> "rebooted"

@@ -1,5 +1,8 @@
 package dev.silas.glassvm.vm
 
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import dev.silas.glassvm.avf.Avf
 import dev.silas.glassvm.avf.GpuBackend
 import dev.silas.glassvm.avf.RunningVm
@@ -64,6 +67,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
             mutableState.value = VmState.Booting(backend)
         }
         mutableLog.value = emptyList()
+        log(DEVICE)
         thread(name = "vm") {
             var problem: String? = null
             try {
@@ -85,6 +89,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
             log("starting with ${backend.param} graphics")
             mutableState.update { if (it == VmState.Stopping) it else VmState.Booting(backend) }
             var failure: String? = null
+            val startedAt = System.currentTimeMillis()
             val answered = try {
                 runOnce(settings, backend)
             } catch (e: Exception) {
@@ -93,6 +98,10 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
                 false
             }
             if (stopRequested) return null
+            if (!answered) {
+                Thread.sleep(SYSTEM_LOG_DELAY_MS)
+                SystemLog.read(startedAt).forEach { log("system: $it") }
+            }
             val next = Fallback.after(settings.graphics, backend, answered)
                 ?: return if (answered) null else failure ?: "The VM stopped before Linux was up. See the log."
             log("the VM did not come up with ${backend.param} graphics, trying ${next.param}")
@@ -195,6 +204,11 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
 
     private companion object {
         const val POLL_MS = 300L
+
+        /** Crash reports reach the system log a moment after the process has died. */
+        const val SYSTEM_LOG_DELAY_MS = 1000L
+        val DEVICE = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, " +
+            "${Os.sysconf(OsConstants._SC_PAGESIZE) / 1024} KB pages"
         const val SHUTDOWN_TIMEOUT_NS = 30_000_000_000L
         const val LOG_LINES = 600
         val ANSI = Regex("\u001b\\[[0-9;?]*[A-Za-z]")

@@ -25,6 +25,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Test, lint and build
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+      - name: Native libraries support 16 KB pages
+        run: |
+          mkdir -p /tmp/apk && cd /tmp/apk
+          unzip -q "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" 'lib/*'
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/zipalign" -c -P 16 -v 4 "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" | grep '\.so'
+          for library in $(find lib -name '*.so'); do
+            echo "$library: $(readelf -lW "$library" | awk '$1 == "LOAD" { print $NF }' | sort -u | xargs)"
+            readelf -lW "$library" | awk '$1 == "LOAD" && strtonum($NF) < 16384 { bad = 1 } END { exit bad }'
+          done
       - name: Lint findings
         if: always()
         run: cat app/build/reports/lint.txt || true

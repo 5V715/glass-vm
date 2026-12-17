@@ -3,7 +3,6 @@ package dev.silas.glassvm
 import android.Manifest
 import android.annotation.SuppressLint
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,7 +22,6 @@ import androidx.lifecycle.lifecycleScope
 import dev.silas.glassvm.avf.Setup
 import dev.silas.glassvm.avf.SetupCheck
 import dev.silas.glassvm.display.GlassesPresentation
-import dev.silas.glassvm.display.SharedFramebuffer
 import dev.silas.glassvm.input.CaptureView
 import dev.silas.glassvm.input.CapturedMouse
 import dev.silas.glassvm.input.Key
@@ -72,7 +70,8 @@ class MainActivity : ComponentActivity() {
     private val displays by lazy { getSystemService(DisplayManager::class.java) }
     private var presentation: GlassesPresentation? = null
     private var shownMode: DisplayMode? = null
-    private var shownFramebuffer: SharedFramebuffer? = null
+    private val displayHandler = Handler(Looper.getMainLooper())
+    private val retryGlasses = Runnable(::refreshGlasses)
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = refreshGlasses()
         override fun onDisplayRemoved(displayId: Int) = refreshGlasses()
@@ -106,7 +105,7 @@ class MainActivity : ComponentActivity() {
         addContentView(keyboardSink, ViewGroup.LayoutParams(1, 1))
 
         mouseMonitor.start()
-        displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        displays.registerDisplayListener(displayListener, displayHandler)
         refreshGlasses()
         lifecycleScope.launch { vm.framebuffer.collect { refreshGlasses() } }
         lifecycleScope.launch { vm.state.collect { refreshGlasses() } }
@@ -121,6 +120,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         mouseMonitor.stop()
         displays.unregisterDisplayListener(displayListener)
+        displayHandler.removeCallbacks(retryGlasses)
         closePresentation()
         super.onDestroy()
     }
@@ -156,34 +156,34 @@ class MainActivity : ComponentActivity() {
 
     fun chooseImage() = pickImage.launch(arrayOf("application/zip", "application/octet-stream"))
 
-    val deviceName: String get() = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}"
-
     // ------------------------------------------------------------ glasses
 
+    /** The window stays open as long as the glasses do. Only its content follows the VM. */
     private fun refreshGlasses() {
+        displayHandler.removeCallbacks(retryGlasses)
         val display = displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
         val mode = display?.let(::modeOf)
-        // Without a VM the glasses stay black instead of showing its last picture.
-        val framebuffer = vm.framebuffer.value.takeIf { vm.state.value !is VmState.Off }
-        val unchanged = presentation != null && presentation?.display?.displayId == display?.displayId &&
-            mode == shownMode && framebuffer === shownFramebuffer
-        if (unchanged) return
-
-        closePresentation()
-        if (display != null && mode != null) {
-            val window = GlassesPresentation(this, display, framebuffer) { vm.log("display: $it") }
+        if (presentation?.display?.displayId != display?.displayId || presentation?.isShowing == false) closePresentation()
+        if (presentation == null && display != null) {
+            val window = GlassesPresentation(this, display) { vm.log("display: $it") }
             try {
                 window.show()
                 presentation = window
             } catch (e: WindowManager.InvalidDisplayException) {
-                vm.log("display: the glasses disappeared (${e.message})")
+                // Android announces a display before every part of it accepts windows.
+                vm.log("display: the glasses are not ready yet, trying again (${e.message})")
+                displayHandler.postDelayed(retryGlasses, GLASSES_RETRY_MS)
             }
         }
+        // Without a VM the glasses stay black instead of showing its last picture.
+        presentation?.setFramebuffer(vm.framebuffer.value.takeIf { vm.state.value !is VmState.Off })
+
         val connected = mode.takeIf { presentation != null }
-        shownMode = connected
-        shownFramebuffer = framebuffer
         ui.glasses = connected?.let { "${display?.name} · ${it.width} × ${it.height} · ${it.fps} Hz" }
-        vm.setDisplay(connected)
+        if (connected != shownMode) {
+            shownMode = connected
+            vm.setDisplay(connected)
+        }
     }
 
     private fun modeOf(display: Display): DisplayMode = display.mode.let {
@@ -228,5 +228,9 @@ class MainActivity : ComponentActivity() {
         }
         keyboard.physical(event.scanCode, event.action == KeyEvent.ACTION_DOWN)
         return true
+    }
+
+    private companion object {
+        const val GLASSES_RETRY_MS = 1000L
     }
 }

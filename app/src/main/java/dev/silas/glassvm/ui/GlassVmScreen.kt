@@ -321,7 +321,7 @@ private fun ColumnScope.LogTab(activity: MainActivity) {
     val lines by activity.glassVm.vm.log.collectAsState()
     val context = LocalContext.current
     OutlinedButton({
-        val text = (listOf(activity.deviceName) + lines).joinToString("\n")
+        val text = lines.joinToString("\n")
         context.getSystemService(android.content.ClipboardManager::class.java)
             .setPrimaryClip(android.content.ClipData.newPlainText("Glass VM log", text))
     }, Modifier.padding(12.dp)) { Text("Copy log") }

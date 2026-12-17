@@ -19,10 +19,11 @@ import android.widget.FrameLayout
 class GlassesPresentation(
     context: Context,
     display: Display,
-    private val framebuffer: SharedFramebuffer?,
     private val onFailure: (String) -> Unit,
 ) : Presentation(context, display) {
     private var presenter: Presenter? = null
+    private var framebuffer: SharedFramebuffer? = null
+    private var root: FrameLayout? = null
 
     val frames: Long get() = presenter?.frames ?: 0
 
@@ -32,24 +33,30 @@ class GlassesPresentation(
             addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             setBackgroundDrawableResource(android.R.color.black)
         }
-        val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
-        if (framebuffer != null) {
-            val surface = SurfaceView(context)
-            surface.holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: SurfaceHolder) {
-                    presenter = Presenter(framebuffer, holder.surface, onFailure)
-                }
+        root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }.also(::setContentView)
+    }
 
-                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    /** Shows this memory's pictures, or black for null. Call after [show]. */
+    fun setFramebuffer(new: SharedFramebuffer?) {
+        if (new === framebuffer) return
+        framebuffer = new
+        val root = root ?: return
+        root.removeAllViews() // destroys the surface, which closes the presenter
+        if (new == null) return
+        val surface = SurfaceView(context)
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                presenter = Presenter(new, holder.surface, onFailure)
+            }
 
-                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                    presenter?.close()
-                    presenter = null
-                }
-            })
-            // The desktop has the display's own resolution, so this fills it without scaling.
-            root.addView(surface, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
-        }
-        setContentView(root)
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                presenter?.close()
+                presenter = null
+            }
+        })
+        // The desktop has the display's own resolution, so this fills it without scaling.
+        root.addView(surface, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
     }
 }
