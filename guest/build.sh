@@ -20,6 +20,7 @@ install -Dm644 agent/glassvm_agent.py "$root/usr/local/lib/glassvm/glassvm_agent
 install -m644 vulkan-layer/libglassvm_gpu_apps.so "$root/usr/local/lib/glassvm/"
 install -m755 present/glassvm-present "$root/usr/local/bin/glassvm-present"
 chmod 755 "$root"/usr/local/bin/glassvm-*
+chmod 755 "$root/usr/local/bin/firefox-esr"
 chmod 440 "$root/etc/sudoers.d/glass"
 echo glass-vm > "$root/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 glass-vm\n' > "$root/etc/hosts"
@@ -28,6 +29,7 @@ echo 'LANG=C.UTF-8' > "$root/etc/default/locale"
 : > "$root/etc/machine-id"
 
 chroot "$root" useradd --create-home --shell /bin/bash --groups video,render,input,sudo glass
+install -o "$(stat -c %u "$root/home/glass")" -m644 /dev/null "$root/usr/lib/firefox-esr/defaults/pref/glassvm.js"
 chroot "$root" passwd --lock root
 chroot "$root" visudo --check
 chroot "$root" systemctl enable glassvm-desktop seatd systemd-networkd systemd-resolved systemd-timesyncd

@@ -1,0 +1,243 @@
+#!/usr/bin/python3
+"""Starts Firefox in a way that draws correctly on this phone's GPU.
+
+glassvm-firefox [arguments]     starts Firefox in the chosen way
+glassvm-firefox --mode NAME URL starts it in the given way with a new profile
+glassvm-firefox --test          draws a page in every way, compares the pictures, and chooses
+
+Firefox uses many more features of the GPU driver than other programs. Which of them fail can only be
+found out on the phone, so the results and small pictures go to the log.
+"""
+import base64
+import glob
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+
+BROWSER = "/usr/bin/firefox-esr"
+# Firefox reads this for every profile. The image makes it writable for the desktop user.
+PREFERENCES = pathlib.Path("/usr/lib/firefox-esr/defaults/pref/glassvm.js")
+STATE = pathlib.Path.home() / ".cache/glassvm" / f"firefox-{os.environ.get('GLASSVM_GPU_MODE', 'software')}.json"
+SOFTWARE = "software"
+MAX_WRONG = 0.01
+QUIET = {
+    "browser.aboutwelcome.enabled": False,
+    "browser.shell.checkDefaultBrowser": False,
+    "datareporting.policy.dataSubmissionEnabled": False,
+    "browser.tabs.warnOnClose": False,
+    "toolkit.startup.max_resumed_crashes": -1,
+}
+FULL_REDRAW = {"gfx.webrender.max-partial-present-rects": 0, "gfx.webrender.allow-partial-present-buffer-age": False}
+# The first way that works is chosen, so the ones that cost least come first.
+WAYS = {
+    SOFTWARE: ({"gfx.webrender.software": True}, {"MOZ_WEBRENDER": None}),
+    "gpu": ({}, {}),
+    "full-redraw": (FULL_REDRAW, {}),
+    "gles": ({"gfx.egl.prefer-gles.enabled": True}, {}),
+    "plain-shaders": ({"gfx.webrender.use-optimized-shaders": False}, {}),
+    "no-pbo": ({"gfx.webrender.pbo-uploads": False}, {}),
+    "vulkan-all": ({}, {"GLASSVM_VK_LEVEL": None}),
+    "clean-all": ({}, {"GLASSVM_VK_CLEAN": "all"}),
+    "cautious": ({**FULL_REDRAW, "gfx.webrender.pbo-uploads": False, "gfx.webrender.use-optimized-shaders": False},
+                 {"GLASSVM_VK_CLEAN": "all", "ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync",
+                  "GALLIUM_THREAD": "0", "mesa_glthread": "false"}),
+}
+# Gradients, text, rounded corners, transparency and an image. Then small parts change one by one,
+# because Firefox redraws only those.
+PAGE = b"""<!DOCTYPE html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;height:100vh;overflow:hidden;background:linear-gradient(90deg,#3060c0,#c06030);
+font:5vh DejaVu Sans;color:#fff}h1{margin:3vh;font-size:12vh}div{position:absolute}
+.card{left:5vw;top:30vh;width:40vw;height:40vh;border-radius:5vh;background:#fffc;color:#123;padding:4vh;box-shadow:0 2vh 5vh #0008}
+.box{width:8vw;height:14vh;top:75vh;background:#222}canvas{position:absolute;right:5vw;top:30vh;width:40vw;height:40vh}
+</style><h1>Glass VM</h1><div class=card>The quick brown fox jumps over the lazy dog. 0123456789</div><canvas width=64 height=64></canvas>
+<script>const g=document.querySelector("canvas").getContext("2d");for(let y=0;y<64;y++)for(let x=0;x<64;x++){
+g.fillStyle=`rgb(${x*4},${y*4},${(x^y)*4})`;g.fillRect(x,y,1,1)}
+const boxes=[...Array(8).keys()].map(i=>{const b=document.createElement("div");b.className="box";b.style.left=4+i*11.5+"vw";
+document.body.append(b);return b});let step=0;
+function next(){if(step<8){boxes[step].style.background=`hsl(${step*45},90%,50%)`;boxes[step].textContent=step;step++;setTimeout(next,250)}
+else setTimeout(()=>fetch("/done"),700)}addEventListener("load",()=>setTimeout(next,700))</script>"""
+
+
+def say(*text):
+    print("glassvm: Firefox test:", *text, flush=True)
+
+
+def environment(way):
+    env = dict(os.environ, MOZ_ENABLE_WAYLAND="1")
+    for name, value in WAYS[way][1].items():
+        env.pop(name, None)
+        if value is not None:
+            env[name] = value
+    return env
+
+
+def lines(function, preferences):
+    return "".join(f"{function}({json.dumps(name)}, {json.dumps(value)});\n" for name, value in preferences.items())
+
+
+def start(way, profile, url):
+    (pathlib.Path(profile) / "user.js").write_text(
+        lines("user_pref", {**QUIET, "gfx.webrender.software": False, **WAYS[way][0]}))
+    return subprocess.Popen([BROWSER, "--no-remote", "--profile", profile, "--kiosk", url], env=environment(way),
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def end(process):
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, number)
+            process.wait(8)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            continue
+
+
+class Picture:
+    def __init__(self):
+        data = subprocess.run(["grim", "-t", "ppm", "-"], stdout=subprocess.PIPE, check=True, timeout=30).stdout
+        _, width, height, _ = data[:40].split(maxsplit=4)[:4]
+        self.width, self.height = int(width), int(height)
+        self.pixels = data[-self.width * self.height * 3:]
+
+    def wrong(self, other):
+        """The share of pixels that look different. Looks at every third pixel in both directions."""
+        if (self.width, self.height) != (other.width, other.height):
+            return 1.0
+        row, bad, count = self.width * 3, 0, 0
+        for y in range(0, self.height, 3):
+            a, b = self.pixels[y * row:(y + 1) * row], other.pixels[y * row:(y + 1) * row]
+            count += (self.width + 2) // 3
+            if a != b:
+                bad += sum(abs(a[x] - b[x]) > 40 or abs(a[x + 1] - b[x + 1]) > 40 or abs(a[x + 2] - b[x + 2]) > 40
+                           for x in range(0, row, 9))
+        return bad / count
+
+    def log(self, name):
+        """Prints a small PNG. The log cuts long lines."""
+        step = max(1, self.width // 400)
+        rows = b""
+        for y in range(0, self.height - step + 1, step):
+            row = self.pixels[y * self.width * 3:(y + 1) * self.width * 3]
+            rows += b"\0" + b"".join(row[x:x + 3] for x in range(0, self.width * 3 - step * 3 + 1, step * 3))
+        width, height = (self.width - step) // step + 1, (self.height - step) // step + 1
+
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+        text = base64.b64encode(png).decode()
+        for i in range(0, len(text), 360):
+            print(f"png {name} {i // 360} {text[i:i + 360]}", flush=True)
+            time.sleep(0.01)
+
+
+def draw(way, url, done, limit):
+    """Returns the finished page, or None if Firefox did not get that far."""
+    done.clear()
+    with tempfile.TemporaryDirectory(prefix="firefox-test-", ignore_cleanup_errors=True) as profile:
+        process = start(way, profile, url)
+        try:
+            finished = done.wait(limit)
+            time.sleep(0.5)
+            picture = Picture()
+            return picture if finished else None, picture
+        finally:
+            end(process)
+
+
+def save(state):
+    """On the disk before the next way is tried, because that one may take the VM down."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with open(STATE, "w") as file:
+        json.dump(state, file)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def load():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {"tried": {}}
+
+
+def test():
+    state = load()
+    if "chosen" in state:
+        return
+    done = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/done":
+                done.set()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(PAGE if self.path == "/" else b"")
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    say("starts, this takes a minute or two")
+    begin = time.time()
+    reference, picture = draw(SOFTWARE, url, done, 240)
+    if reference is None:
+        say("the page did not finish even without the GPU")
+        picture.log("software")
+        return
+    limit = max(15, 3 * (time.time() - begin))
+    reference.log("software")
+    for way in WAYS:
+        if way == SOFTWARE or way in state["tried"]:
+            continue
+        state["tried"][way] = "did not end"
+        save(state)
+        try:
+            finished, picture = draw(way, url, done, limit)
+            wrong = picture.wrong(reference)
+            say(f"{way}: {wrong:.2%} wrong{'' if finished else ', did not finish'}")
+            state["tried"][way] = wrong if finished else 1.0
+            if way == "gpu" or wrong <= MAX_WRONG:
+                picture.log(way)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            say(f"{way}: {error!r}")
+            state["tried"][way] = 1.0
+        save(state)
+    good = [way for way in WAYS if isinstance(state["tried"].get(way), float) and state["tried"][way] <= MAX_WRONG]
+    state["chosen"] = good[0] if good else SOFTWARE
+    save(state)
+    say("chosen:", state["chosen"])
+
+
+def main():
+    arguments = sys.argv[1:]
+    if arguments == ["--test"]:
+        return test()
+    if arguments[:1] == ["--mode"]:
+        for old in glob.glob("/tmp/firefox-mode-*"):
+            shutil.rmtree(old, ignore_errors=True)
+        return start(arguments[1], tempfile.mkdtemp(prefix="firefox-mode-"), arguments[2]).wait()
+    way = load().get("chosen", SOFTWARE)
+    try:
+        PREFERENCES.write_text(lines("pref", WAYS[way][0]))
+    except OSError as error:
+        print("glassvm: cannot set Firefox up:", error, flush=True)
+    os.execve(BROWSER, [BROWSER, *arguments], environment(way))
+
+
+if __name__ == "__main__":
+    main()

@@ -9,6 +9,8 @@ fonts-dejavu-core
 fonts-noto-color-emoji
 foot
 fuzzel
+glmark2-es2-wayland
+grim
 initramfs-tools
 iproute2
 iputils-ping

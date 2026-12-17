@@ -133,6 +133,12 @@ static void clean_caches(char *start, VkDeviceSize size) {
 #endif
 }
 
+/* GLASSVM_VK_CLEAN=all also does it for OpenGL programs, to find out whether a flush is missing. */
+static bool cleans_everything(const struct device *device) {
+    const char *value = getenv("GLASSVM_VK_CLEAN");
+    return !device->is_opengl || (value && !strcmp(value, "all"));
+}
+
 static bool is_shadowed(void) {
     const char *value = getenv("GLASSVM_VK_SHADOW");
     return value && *value == '1';
@@ -221,7 +227,7 @@ static struct device before_submit(VkQueue queue) {
     VkDevice device = (VkDevice)queue;
     struct device next = find(device);
     pthread_mutex_lock(&lock);
-    if (!next.is_opengl) clean_everything(device);
+    if (cleans_everything(&next)) clean_everything(device);
     for (int i = 0; mapped_buffers && i < LISTS; i++)
         for (struct buffer *buffer = buffers[i]; buffer; buffer = buffer->next)
             if (buffer->mapped && buffer->device == key_of(device))
@@ -403,9 +409,9 @@ static VKAPI_ATTR void VKAPI_CALL copy2(VkCommandBuffer commands, const VkCopyIm
 /* The GPU has finished something. It is not known what, so this repeats for as long as a buffer lives. */
 static VkResult after_wait(VkDevice device, VkResult result) {
     if (result != VK_SUCCESS) return result;
-    bool is_opengl = find(device).is_opengl;
+    struct device next = find(device);
     pthread_mutex_lock(&lock);
-    if (!is_opengl) clean_everything(device);
+    if (cleans_everything(&next)) clean_everything(device);
     for (int i = 0; buffers_with_image_data && i < LISTS; i++)
         for (struct buffer *buffer = buffers[i]; buffer; buffer = buffer->next)
             if (buffer->has_image_data && buffer->device == key_of(device))

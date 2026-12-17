@@ -27,7 +27,7 @@ import glassvm_agent as agent  # noqa: E402
 FIREFOX = sys.argv[1:] == ["firefox"]
 OUT = here / "out"
 CONSOLE = OUT / ("console-firefox.log" if FIREFOX else "console.log")
-GRAPHICS = "lavapipe-apps glassvm.vk=safe glassvm.gputest=1 printk.devkmsg=on" if FIREFOX else "software"
+GRAPHICS = "lavapipe-apps glassvm.vk=safe glassvm.gputest=0 printk.devkmsg=on" if FIREFOX else "software"
 MIB = 1 << 20
 MEMORY, REGION, TOP_GAP = 3072 * MIB, 72 * MIB, 4 * MIB
 RAM_BASE = 0x40000000  # QEMU's; crosvm uses 0x80000000
@@ -150,7 +150,7 @@ try:
         screen.settle()
         page = ('<body style="margin:0;background:linear-gradient(90deg,#3060c0 50%,#c06030 50%)">'
                 '<h1 style="color:white;font-size:90px">Glass VM</h1></body>')
-        agent.write_msg(control, agent.TEXT, f"echo '{page}' > p.html; GLASSVM_VK_TRACE=firefox-esr firefox-esr --kiosk p.html".encode())
+        agent.write_msg(control, agent.TEXT, f"echo '{page}' > p.html; GLASSVM_VK_TRACE=firefox-esr glassvm-firefox --mode gpu file://$PWD/p.html".encode())
         time.sleep(5)
         send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
 
@@ -176,9 +176,8 @@ try:
         share = changed_share(first, second)
         print(f"Firefox: the page covers {page_share(second):.1%}, the pointer changed {share:.2%}")
         assert page_share(second) > 0.85 and share < 0.01, "the page or the pointer is drawn wrong"
-        # The kernel log has each recorded call once per program: first the gears, then Firefox.
-        calls = CONSOLE.read_text(errors="replace").count("vk 0: CreateDevice")
-        assert calls >= 2, "Firefox did not use the GPU"
+        # The kernel log has the recorded calls.
+        assert "QueuePresentKHR" in CONSOLE.read_text(errors="replace"), "Firefox did not use the GPU"
 
     if FIREFOX:
         firefox()
