@@ -1,8 +1,8 @@
 package dev.silas.glassvm.link
 
 import android.os.ParcelFileDescriptor
+import dev.silas.glassvm.audio.AudioOutput
 import dev.silas.glassvm.audio.AudioPlayer
-import dev.silas.glassvm.audio.TrackOutput
 import java.io.IOException
 import kotlin.concurrent.thread
 
@@ -11,6 +11,7 @@ class AudioLink(
     /** Whether Linux is far enough to be asked. */
     private val ready: () -> Boolean,
     private val connect: (Long) -> ParcelFileDescriptor,
+    private val open: () -> AudioOutput,
     private val log: (String) -> Unit,
 ) {
     @Volatile
@@ -33,7 +34,7 @@ class AudioLink(
     private fun run() {
         var lastProblem: String? = null
         while (!closed) {
-            val player = AudioPlayer(::TrackOutput)
+            val player = AudioPlayer(open)
             try {
                 if (ready()) {
                     VsockStream(connect(Protocol.AUDIO_PORT)).use { stream ->

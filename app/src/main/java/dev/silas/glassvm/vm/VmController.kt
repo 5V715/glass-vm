@@ -1,8 +1,11 @@
 package dev.silas.glassvm.vm
 
+import android.content.Context
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
+import dev.silas.glassvm.audio.AudioDevices
+import dev.silas.glassvm.audio.TrackOutput
 import dev.silas.glassvm.avf.Avf
 import dev.silas.glassvm.avf.GpuBackend
 import dev.silas.glassvm.avf.RunningVm
@@ -35,7 +38,12 @@ data class DisplayMode(val width: Int, val height: Int, val fps: Int)
 data class VmSettings(val graphics: GraphicsChoice, val memoryMib: Int, val keyboardLayout: String)
 
 /** Owns the one VM. Every start runs on its own thread until the VM has ended. */
-class VmController(private val avf: Avf, private val image: GuestImage, private val store: SettingsStore) {
+class VmController(
+    private val context: Context,
+    private val avf: Avf,
+    private val image: GuestImage,
+    private val store: SettingsStore,
+) {
     private val mutableState = MutableStateFlow<VmState>(VmState.Off())
     val state: StateFlow<VmState> = mutableState
 
@@ -139,7 +147,10 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             ::log,
         )
         var control: ControlLink? = null
-        val audio = AudioLink({ guestInfo.get() != null && !rejected() }, running::connect, ::log)
+        val devices = AudioDevices(context, ::log)
+        val audio = AudioLink(
+            { guestInfo.get() != null && !rejected() }, running::connect, { TrackOutput(devices::external, ::log) }, ::log,
+        )
         val collectors = mutableListOf<CancellableInput>()
         try {
             // Both streams must be drained, or the VM blocks when their pipes are full.
@@ -159,6 +170,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             }, ::log)
             link = control
             control.start()
+            devices.start()
             audio.start()
             while (running.isRunning && !stopRequested && !rejected()) Thread.sleep(POLL_MS)
             if (stopRequested || rejected()) {
@@ -182,6 +194,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             link = null
             control?.close()
             audio.close()
+            devices.close()
             running.kill()
             collectors.forEach { it.cancel() }
         }

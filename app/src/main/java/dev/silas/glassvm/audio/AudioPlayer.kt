@@ -1,8 +1,12 @@
 package dev.silas.glassvm.audio
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioRouting
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 
 /** The part of [AudioTrack] that [AudioPlayer] needs. */
 interface AudioOutput {
@@ -78,8 +82,10 @@ class AudioPlayer(private val create: () -> AudioOutput) {
     }
 }
 
-/** 48 kHz stereo on whatever Android currently uses for media: phone, headphones or glasses. */
-class TrackOutput : AudioOutput {
+/** 48 kHz stereo on the [wanted] device, or without one on whatever Android currently uses for media. */
+class TrackOutput(private val wanted: () -> AudioDeviceInfo?, private val log: (String) -> Unit) : AudioOutput {
+    private var asked: AudioDeviceInfo? = null
+
     private val track = AudioTrack.Builder()
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -97,12 +103,33 @@ class TrackOutput : AudioOutput {
         )
         .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         .build()
-        .apply { setStartThresholdInFrames(1) }
+        .apply {
+            setStartThresholdInFrames(1)
+            addOnRoutingChangedListener(
+                AudioRouting.OnRoutingChangedListener { routing ->
+                    routing.routedDevice?.let { log("sound plays on ${AudioDevices.describe(it)}") }
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        }
+
+    init {
+        followWanted()
+    }
+
+    private fun followWanted() {
+        val device = wanted()
+        if (device?.id == asked?.id) return
+        if (!track.setPreferredDevice(device)) log("Android refused the sound output of the external display")
+        asked = device
+    }
 
     override val underruns get() = track.underrunCount
 
-    override fun write(pcm: ByteArray, offset: Int, length: Int) =
-        track.write(pcm, offset, length, AudioTrack.WRITE_NON_BLOCKING)
+    override fun write(pcm: ByteArray, offset: Int, length: Int): Int {
+        followWanted()
+        return track.write(pcm, offset, length, AudioTrack.WRITE_NON_BLOCKING)
+    }
 
     override fun play() = track.play()
 
