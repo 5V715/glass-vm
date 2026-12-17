@@ -13,9 +13,10 @@
  *   the older draw calls. It also hides geometry shaders, which crash the compiler of some Mali GPUs.
  * - GLASSVM_VK_EXTENSIONS lists the only extensions that may be used, separated by spaces.
  *
- * It works on instance level only, so it costs nothing while rendering. The exception is the
- * recorder for tests, see trace.c.
+ * While rendering it only handles the flushing of memory, see memory.c, so it costs next to nothing.
+ * The exception is the recorder for tests, see trace.c.
  */
+#include "memory.h"
 #include "trace.h"
 
 #include <pthread.h>
@@ -157,7 +158,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_device(VkPhysicalDevice gpu, const 
     PFN_vkGetInstanceProcAddr get_instance = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     PFN_vkGetDeviceProcAddr get_device = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
     link->u.pLayerInfo = link->u.pLayerInfo->pNext;
-    return trace_create_device(get_instance, get_device, gpu, info, allocator, out);
+    PFN_vkCreateDevice create = (PFN_vkCreateDevice)get_instance(NULL, "vkCreateDevice");
+    if (!create) create = (PFN_vkCreateDevice)get_instance(find(gpu).handle, "vkCreateDevice");
+    if (!create) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult result = trace_wanted() ? trace_create_device(create, get_device, gpu, info, allocator, out)
+                                     : create(gpu, info, allocator, out);
+    if (result != VK_SUCCESS) return result;
+    return memory_add_device(*out, trace_wanted() ? trace_get_device_proc : get_device);
 }
 
 static bool is_hidden(const char *name) {
@@ -209,6 +216,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL get_instance_proc(VkInstance han
     } own[] = {
         {"vkGetInstanceProcAddr", (PFN_vkVoidFunction)get_instance_proc},
         {"vkCreateInstance", (PFN_vkVoidFunction)create_instance},
+        {"vkCreateDevice", (PFN_vkVoidFunction)create_device},
         {"vkDestroyInstance", (PFN_vkVoidFunction)destroy_instance},
         {"vkGetPhysicalDeviceProperties", (PFN_vkVoidFunction)get_properties},
         {"vkGetPhysicalDeviceProperties2", (PFN_vkVoidFunction)get_properties2},
@@ -220,7 +228,6 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL get_instance_proc(VkInstance han
     };
     for (size_t i = 0; i < sizeof(own) / sizeof(*own); i++)
         if (!strcmp(name, own[i].name)) return own[i].function;
-    if (trace_wanted() && !strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunction)create_device;
     if (!handle) return NULL;
     struct instance instance = find(handle);
     return instance.get_proc ? instance.get_proc(handle, name) : NULL;
@@ -230,7 +237,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkN
     if (interface->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
     interface->loaderLayerInterfaceVersion = 2;
     interface->pfnGetInstanceProcAddr = get_instance_proc;
-    interface->pfnGetDeviceProcAddr = trace_wanted() ? trace_get_device_proc : NULL;
+    interface->pfnGetDeviceProcAddr = memory_get_device_proc;
     interface->pfnGetPhysicalDeviceProcAddr = NULL;
     return VK_SUCCESS;
 }

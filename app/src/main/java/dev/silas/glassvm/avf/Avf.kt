@@ -14,7 +14,12 @@ import java.util.concurrent.TimeUnit
 
 class AvfException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-private const val COHERENT = "VulkanDisableCoherentMemoryAndEmulate:enabled"
+/**
+ * GPU memory is allocated as udmabuf, which the VM can map.
+ *
+ * Don't add VulkanDisableCoherentMemoryAndEmulate. It makes gfxstream flush GPU memory on each
+ * submission, also memory that it never mapped, which is all of it with ExternalBlob.
+ */
 private const val UDMABUF = "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled"
 
 /**
@@ -31,7 +36,7 @@ private const val FIXED_MAPPING = ",fixed-blob-mapping=true"
  * What the VM gets for graphics. [param] is the guest's `glassvm.gpu` boot parameter.
  *
  * [vulkan] is its `glassvm.vk` boot parameter: how much of the phone's Vulkan driver OpenGL programs
- * use. With all features Android's side crashes on a Pixel 9a as soon as something is drawn.
+ * use.
  *
  * Android 17 on a Pixel 9a starts a reduced crosvm when the config has no GPU device. It knows
  * neither `--net` nor `--gpu`. So [SOFTWARE] still asks for a plain 2D device, to get the full
@@ -59,7 +64,7 @@ enum class GpuBackend(
     ;
 
     constructor(param: String, vulkan: String, label: String) : this(
-        param, label, "gfxstream", listOf("gfxstream-vulkan", "gfxstream-composer"), "$COHERENT;$UDMABUF$FIXED_MAPPING", vulkan,
+        param, label, "gfxstream", listOf("gfxstream-vulkan", "gfxstream-composer"), "$UDMABUF$FIXED_MAPPING", vulkan,
     )
 
     val isGpu get() = param != "software"

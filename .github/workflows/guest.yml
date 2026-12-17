@@ -29,6 +29,9 @@ jobs:
         working-directory: guest/agent
         run: python3 -m unittest -v
 
+      - name: Vulkan layer tests
+        run: make -C guest/vulkan-layer check
+
       - name: Build image
         run: |
           sudo guest/build.sh

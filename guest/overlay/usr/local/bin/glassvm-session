@@ -205,6 +205,8 @@ env.update({
 })
 if accelerated and not apps_only:
     env["WLR_RENDER_DRM_DEVICE"] = "/dev/dri/renderD128"
+    # Records the desktop's first Vulkan calls, but not those of the apps it starts.
+    env["GLASSVM_VK_TRACE"] = "labwc"
 command = ["labwc", "-C", "/etc/glassvm/labwc", "-s", "/usr/local/bin/glassvm-autostart"]
 if not accelerated or os.path.exists(DESKTOP_OK):
     os.execvpe("labwc", command, env)

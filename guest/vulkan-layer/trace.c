@@ -1,15 +1,17 @@
 /*
  * Records the first Vulkan calls of a program in the kernel log. When Android's side crashes, the
  * VM dies at once, and the last line shows which call did it. The kernel log goes straight to the
- * serial console, so unlike normal output it is not lost with the VM. GLASSVM_VK_TRACE=stderr
- * prints to the terminal instead.
+ * serial console, so unlike normal output it is not lost with the VM. GLASSVM_VK_TRACE is 1 for all
+ * programs, or the name of the one to record. With "stderr" the calls go to the terminal instead.
  *
  * A call is written before it is made. Drivers for virtual machines only queue most calls. So after
  * each submission this asks for something that only the other side can answer, and waits a moment.
  * It must not wait for the GPU itself: the work may depend on a later call.
  */
+#define _GNU_SOURCE
 #include "trace.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -29,7 +31,7 @@ static atomic_int lines, shaders;
 
 int trace_wanted(void) {
     const char *value = getenv("GLASSVM_VK_TRACE");
-    return value && *value;
+    return value && *value && (!strcmp(value, "1") || !strcmp(value, "stderr") || !strcmp(value, program_invocation_short_name));
 }
 
 static bool active(void) { return atomic_load(&lines) < LINES; }
@@ -185,6 +187,13 @@ RESULT(BindBufferMemory, (VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize
 RESULT(BindImageMemory, (VkDevice d, VkImage b, VkDeviceMemory m, VkDeviceSize o), (d, b, m, o), "at=%llu", (unsigned long long)o)
 RESULT(BindImageMemory2, (VkDevice d, uint32_t n, const VkBindImageMemoryInfo *info), (d, n, info), "%u next=%s", n, CHAIN)
 RESULT(MapMemory, (VkDevice d, VkDeviceMemory m, VkDeviceSize o, VkDeviceSize s, VkMemoryMapFlags f, void **p), (d, m, o, s, f, p), "")
+RESULT(FlushMappedMemoryRanges, (VkDevice d, uint32_t n, const VkMappedMemoryRange *r), (d, n, r), "reaches Android")
+RESULT(InvalidateMappedMemoryRanges, (VkDevice d, uint32_t n, const VkMappedMemoryRange *r), (d, n, r), "reaches Android")
+RESULT(GetMemoryFdKHR, (VkDevice d, const VkMemoryGetFdInfoKHR *info, int *fd), (d, info, fd), "type=%x", info->handleType)
+RESULT(GetMemoryFdPropertiesKHR, (VkDevice d, VkExternalMemoryHandleTypeFlagBits t, int fd, VkMemoryFdPropertiesKHR *p),
+       (d, t, fd, p), "type=%x", t)
+RESULT(GetSemaphoreFdKHR, (VkDevice d, const VkSemaphoreGetFdInfoKHR *info, int *fd), (d, info, fd), "type=%x", info->handleType)
+RESULT(ImportSemaphoreFdKHR, (VkDevice d, const VkImportSemaphoreFdInfoKHR *info), (d, info), "type=%x fd=%d", info->handleType, info->fd)
 VOID(UpdateDescriptorSets, (VkDevice d, uint32_t n, const VkWriteDescriptorSet *w, uint32_t m, const VkCopyDescriptorSet *c),
      (d, n, w, m, c), "%u %u", n, m)
 VOID(UpdateDescriptorSetWithTemplate, (VkDevice d, VkDescriptorSet s, VkDescriptorUpdateTemplate t, const void *p), (d, s, t, p), "")
@@ -205,15 +214,24 @@ static void settle(const char *after) {
     say("survived %s", after);
 }
 
+/* Makes one call per batch, so that the record shows which of them is the problem. */
 static PFN_vkQueueSubmit next_QueueSubmit;
-static VKAPI_ATTR VkResult VKAPI_CALL my_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *info, VkFence f) {
-    char extra[300];
-    if (active())
-        say("QueueSubmit %u wait=%u commands=%u signal=%u next=%s", n, n ? info->waitSemaphoreCount : 0,
-            n ? info->commandBufferCount : 0, n ? info->signalSemaphoreCount : 0, n ? CHAIN : "");
-    VkResult result = next_QueueSubmit(q, n, info, f);
-    settle("QueueSubmit");
-    return result;
+static VKAPI_ATTR VkResult VKAPI_CALL my_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *infos, VkFence f) {
+    if (!active() || !n) return next_QueueSubmit(q, n, infos, f);
+    for (uint32_t i = 0; i < n; i++) {
+        const VkSubmitInfo *info = &infos[i];
+        char extra[300], name[40];
+        snprintf(name, sizeof(name), "QueueSubmit %u/%u", i + 1, n);
+        say("%s wait=%u commands=%u signal=%u fence=%d next=%s", name, info->waitSemaphoreCount, info->commandBufferCount,
+            info->signalSemaphoreCount, i + 1 == n && f, CHAIN);
+        VkResult result = next_QueueSubmit(q, 1, info, i + 1 == n ? f : VK_NULL_HANDLE);
+        if (result != VK_SUCCESS) {
+            say("%s returned %d", name, result);
+            return result;
+        }
+        settle(name);
+    }
+    return VK_SUCCESS;
 }
 
 static PFN_vkQueueSubmit2 next_QueueSubmit2;
@@ -297,6 +315,8 @@ static const struct {
     ENTRY(CreateQueryPool), ENTRY(CreateSwapchainKHR), ENTRY(CreateDescriptorSetLayout), ENTRY(CreateShaderModule),
     ENTRY(CreateGraphicsPipelines), ENTRY(CreateComputePipelines), ENTRY(AllocateDescriptorSets), ENTRY(AllocateMemory),
     ENTRY(BindBufferMemory), ENTRY(BindImageMemory), ENTRY(BindImageMemory2), ENTRY(MapMemory), ENTRY(UpdateDescriptorSets),
+    ENTRY(FlushMappedMemoryRanges), ENTRY(InvalidateMappedMemoryRanges), ENTRY(GetMemoryFdKHR), ENTRY(GetMemoryFdPropertiesKHR),
+    ENTRY(GetSemaphoreFdKHR), ENTRY(ImportSemaphoreFdKHR),
     ENTRY(UpdateDescriptorSetWithTemplate), ENTRY(QueueSubmit), ENTRY(QueueSubmit2), ENTRY(QueuePresentKHR),
     ENTRY(AcquireNextImageKHR), ENTRY(WaitSemaphores), ENTRY(WaitForFences), ENTRY(BeginCommandBuffer), ENTRY(EndCommandBuffer),
     ENTRY(CmdBindPipeline), ENTRY(CmdBeginRendering), ENTRY(CmdEndRendering), ENTRY(CmdBeginRenderPass),
@@ -331,7 +351,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL trace_get_device_proc(VkDevice device, 
     return next;
 }
 
-VkResult trace_create_device(PFN_vkGetInstanceProcAddr get_instance_proc, PFN_vkGetDeviceProcAddr get_device_proc,
+VkResult trace_create_device(PFN_vkCreateDevice create, PFN_vkGetDeviceProcAddr get_device_proc,
                              VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
                              const VkAllocationCallbacks *allocator, VkDevice *out) {
     char extra[300];
@@ -342,8 +362,6 @@ VkResult trace_create_device(PFN_vkGetInstanceProcAddr get_instance_proc, PFN_vk
             snprintf(text + strlen(text), sizeof(text) - strlen(text), " %s", info->ppEnabledExtensionNames[k]);
         say("extensions%s", text);
     }
-    PFN_vkCreateDevice create = (PFN_vkCreateDevice)get_instance_proc(NULL, "vkCreateDevice");
-    if (!create) return VK_ERROR_INITIALIZATION_FAILED;
     VkResult result = create(gpu, info, allocator, out);
     if (result == VK_SUCCESS) {
         next_get_device_proc = get_device_proc;

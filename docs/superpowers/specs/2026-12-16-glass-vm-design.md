@@ -74,9 +74,13 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     still shows the guest the old page. The guest's `virtio_gpu` is therefore patched (`guest/kernel`)
     to give pages back with the `MEM_RELINQUISH` hypercall when GPU memory is freed.
   - With that, GPU programs start, but crosvm dies with SIGSEGV when one draws for the first time, the
-    desktop as well as a test program without shared GPU buffers. Suspected, not proven: Mesa's zink
-    uses Vulkan 1.3 features and SPIR-V 1.6, which other projects found to crash Mali's compiler. So a
-    Vulkan layer (`guest/vulkan-layer`) reports Vulkan 1.1, and records the calls before a crash.
+    desktop as well as a test program without shared GPU buffers. A Vulkan layer
+    (`guest/vulkan-layer`) records the calls: shaders and pipelines are fine, the crash comes with the
+    first `vkQueueSubmit`. Likely cause, from gfxstream's source: the app had set
+    `VulkanDisableCoherentMemoryAndEmulate`, which flushes all GPU memory on each submission. With
+    external blobs the host never maps that memory, so the flush is invalid. The option is gone now.
+    Flushes by programs end in the same invalid call on the host, so the layer does them in the guest.
+    Not confirmed on the phone yet.
   - "GPU for apps" is the cautious mode: the desktop is drawn by the CPU, apps render on the GPU and
     pass frames as shared memory.
 - **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.

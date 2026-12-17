@@ -10,3 +10,4 @@ build/
 /guest/present/*-protocol.*
 .cxx/
 /guest/vulkan-layer/*.so
+/guest/vulkan-layer/memory_test
