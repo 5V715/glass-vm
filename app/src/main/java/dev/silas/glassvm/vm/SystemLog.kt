@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 object SystemLog {
     private val TAGS = Regex("crosvm|virtmgr|virtualization|rutabaga|virgl|gfxstream|^libc$|^DEBUG$", RegexOption.IGNORE_CASE)
     private val LINE = Regex("""^([VDIWEF])/(.+?)\s*(?:\(\s*\d+\))?: (.*)$""")
-    private val NOISE = Regex("""^    [ x]|^esr|_enabled_keys|tagged_addr_ctrl|^\\*\\*\\*|unknown partition|^Cmdline|^$""")
+    private val NOISE = Regex("""^    [ x]|^esr|_enabled_keys|tagged_addr_ctrl|^\*\*\*|unknown partition|^Cmdline|^$""")
     private const val LIMIT = 80
 
     /** Messages of the VM's processes since [sinceMillis]. Never throws. */
