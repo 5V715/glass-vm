@@ -7,9 +7,10 @@ import java.util.concurrent.TimeUnit
  * They run under this app's user ID, and an app may read the entries of its own user ID.
  */
 object SystemLog {
-    private val TAGS = Regex("crosvm|virtmgr|virtualization|rutabaga|virgl|gfxstream|VirtualMachine|^libc$|^DEBUG$", RegexOption.IGNORE_CASE)
+    private val TAGS = Regex("crosvm|virtmgr|virtualization|rutabaga|virgl|gfxstream|^libc$|^DEBUG$", RegexOption.IGNORE_CASE)
     private val LINE = Regex("""^([VDIWEF])/(.+?)\s*(?:\(\s*\d+\))?: (.*)$""")
-    private const val LIMIT = 150
+    private val NOISE = Regex("""^    [ x]|^esr|_enabled_keys|tagged_addr_ctrl|^\\*\\*\\*|unknown partition|^Cmdline|^$""")
+    private const val LIMIT = 80
 
     /** Messages of the VM's processes since [sinceMillis]. Never throws. */
     fun read(sinceMillis: Long): List<String> = try {
@@ -25,6 +26,6 @@ object SystemLog {
 
     fun select(lines: List<String>): List<String> = lines.mapNotNull { line ->
         val (level, tag, message) = LINE.find(line)?.destructured ?: return@mapNotNull null
-        "$level $tag: ${message.take(4000)}".takeIf { TAGS.containsMatchIn(tag) }
+        "$level $tag: ${message.take(4000)}".takeIf { TAGS.containsMatchIn(tag) && !NOISE.containsMatchIn(message) }
     }.takeLast(LIMIT)
 }

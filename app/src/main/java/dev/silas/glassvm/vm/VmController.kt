@@ -59,7 +59,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
 
     /** Returns false if a VM is already active. [onEnd] runs when it is off again. */
     fun start(settings: VmSettings, onEnd: () -> Unit): Boolean {
-        val backend = settings.graphics.backend
+        val backend = settings.graphics.backends.first()
         synchronized(this) {
             if (mutableState.value !is VmState.Off) return false
             stopRequested = false
@@ -86,7 +86,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
     private fun runUntilOff(settings: VmSettings, first: GpuBackend): String? {
         var backend = first
         while (true) {
-            log("starting with ${backend.param} graphics")
+            log("starting with ${backend.label} graphics")
             mutableState.update { if (it == VmState.Stopping) it else VmState.Booting(backend) }
             var failure: String? = null
             val startedAt = System.currentTimeMillis()
@@ -104,7 +104,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
             }
             val next = Fallback.after(settings.graphics, backend, answered)
                 ?: return if (answered) null else failure ?: "The VM stopped before Linux was up. See the log."
-            log("the VM did not come up with ${backend.param} graphics, trying ${next.param}")
+            log("the VM did not come up with ${backend.label} graphics, trying ${next.label}")
             backend = next
         }
     }
@@ -210,7 +210,7 @@ class VmController(private val avf: Avf, private val image: GuestImage) {
         val DEVICE = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, " +
             "${Os.sysconf(OsConstants._SC_PAGESIZE) / 1024} KB pages"
         const val SHUTDOWN_TIMEOUT_NS = 30_000_000_000L
-        const val LOG_LINES = 600
+        const val LOG_LINES = 2000
         val ANSI = Regex("\u001b\\[[0-9;?]*[A-Za-z]")
     }
 }

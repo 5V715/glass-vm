@@ -79,10 +79,11 @@ qemu = subprocess.Popen([
     "-m", str(MEMORY // MIB), "-object", f"memory-backend-file,id=ram,size={MEMORY},mem-path={RAM_FILE},share=on",
     "-nographic", "-kernel", str(OUT / "vmlinuz"), "-initrd", str(OUT / "initrd.img"),
     "-drive", f"file={OUT / 'rootfs.img'},if=virtio,format=raw,snapshot=on",
-    "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M glassvm.gpu=software glassvm.xkb=de "
+    "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M drm_kms_helper.fbdev_emulation=0 glassvm.gpu=software glassvm.xkb=de "
                f"glassvm.listen=tcp glassvm.fb={RAM_BASE + OFFSET:#x} glassvm.fbsize={REGION:#x}",
     "-netdev", f"user,id=n,hostfwd=tcp:127.0.0.1:{agent.CONTROL_PORT}-:{agent.CONTROL_PORT}",
     "-device", "virtio-net-pci,netdev=n",
+    "-device", "virtio-gpu-pci",  # software mode on the phone also has a plain 2D device
 ], stdin=subprocess.DEVNULL, stdout=open(OUT / "console.log", "wb"), stderr=subprocess.STDOUT)
 errors = []
 

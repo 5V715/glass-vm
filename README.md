@@ -6,7 +6,7 @@ The phone is the touchpad, mouse and keyboard.
 - **Linux:** Debian 13 (ARM64) with labwc, Firefox, a terminal and a file manager.
 - **Picture:** direct. The VM writes raw pixels into memory it shares with the app, which puts them on
   the glasses. No VNC, no video encoding, no network.
-- **Graphics:** rendered on the phone's GPU (VirGL) where the phone allows it. The app always shows
+- **Graphics:** rendered on the phone's GPU (VirGL or gfxstream) where the phone allows it. The app always shows
   which renderer is really in use.
 - **No root.** It needs a few ADB commands once.
 
@@ -55,7 +55,7 @@ The user is `glass`, with `sudo` and no password.
 ## If it doesn't work
 
 Open **Log** and tap **Copy log**. It has the phone model, the Linux boot log and the VM monitor's errors.
-On *Automatic*, the app restarts once with software rendering if the VM can't start with VirGL.
+On *Automatic*, the app tries VirGL, gfxstream and software rendering in turn until Linux starts.
 
 ## Limits
 

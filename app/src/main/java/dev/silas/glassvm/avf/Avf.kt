@@ -12,11 +12,27 @@ import java.util.concurrent.Executor
 
 class AvfException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** How the VM reaches the phone's GPU. [param] is the guest's `glassvm.gpu` boot parameter. */
-enum class GpuBackend(val param: String) {
-    VIRGL("virgl"),
-    GFXSTREAM("gfxstream"),
-    SOFTWARE("software"),
+/**
+ * What the VM gets for graphics. [param] is the guest's `glassvm.gpu` boot parameter.
+ *
+ * Android 17 on a Pixel 9a starts a reduced crosvm when the config has no GPU device. It knows
+ * neither `--net` nor `--gpu`. So [SOFTWARE] still asks for a plain 2D device, to get the full
+ * crosvm, and only [MINIMAL] goes without a GPU device and therefore without a network.
+ */
+enum class GpuBackend(val param: String, val label: String) {
+    VIRGL("virgl", "VirGL"),
+
+    /** The same settings as Google's Terminal app. */
+    GFXSTREAM("gfxstream", "gfxstream"),
+
+    /** Some Mali phones abort with Vulkan alone, because the host cannot create a BGRA picture. */
+    GFXSTREAM_GLES("gfxstream", "gfxstream with GLES"),
+    SOFTWARE("software", "software"),
+    MINIMAL("software", "software without network"),
+    ;
+
+    val hasGpuDevice get() = this != MINIMAL
+    val hasNetwork get() = this != MINIMAL
 }
 
 data class VmSpec(
@@ -40,6 +56,9 @@ data class VmSpec(
             // Keeps Linux away from the display memory and everything above it.
             "mem=${displayOffsetMib}M",
             "glassvm.fb=0x${displayAddress.toString(16)}", "glassvm.fbsize=0x${displaySize.toString(16)}",
+            // The picture goes through the shared memory. A text console on the GPU device would only
+            // give the host's renderer a screen to show, which some of them crash on.
+            "drm_kms_helper.fbdev_emulation=0",
             "glassvm.gpu=${gpu.param}", "glassvm.xkb=$keyboardLayout",
         )
 
@@ -110,9 +129,8 @@ class Avf(private val context: Context) {
         val diskClass = Class.forName("$PACKAGE.VirtualMachineCustomImageConfig\$Disk")
         call(image, "addDisk", invoke(find(diskClass, "RWDisk", 1), null, spec.disk.path))
         spec.bootParams.forEach { call(image, "addParam", it) }
-        call(image, "useNetwork", true)
-        // Software rendering needs no GPU device, and some VM monitors may not accept one at all.
-        if (spec.gpu != GpuBackend.SOFTWARE) call(image, "setGpuConfig", gpuConfig(spec.gpu))
+        call(image, "useNetwork", spec.gpu.hasNetwork)
+        if (spec.gpu.hasGpuDevice) call(image, "setGpuConfig", gpuConfig(spec.gpu))
 
         val configClass = Class.forName("$PACKAGE.VirtualMachineConfig")
         val config = Class.forName("$PACKAGE.VirtualMachineConfig\$Builder")
@@ -129,29 +147,29 @@ class Avf(private val context: Context) {
 
     private fun gpuConfig(backend: GpuBackend): Any? {
         val gpu = newBuilder("VirtualMachineCustomImageConfig\$GpuConfig\$Builder")
-        val gl = backend == GpuBackend.VIRGL
-        call(gpu, "setRendererUseEgl", gl)
-        call(gpu, "setRendererUseGles", gl)
+        val gfxstream = backend == GpuBackend.GFXSTREAM || backend == GpuBackend.GFXSTREAM_GLES
+        val gles = backend == GpuBackend.VIRGL || backend == GpuBackend.GFXSTREAM_GLES
+        call(gpu, "setRendererUseEgl", gles)
+        call(gpu, "setRendererUseGles", gles)
         call(gpu, "setRendererUseGlx", false)
-        call(gpu, "setRendererUseSurfaceless", true)
-        call(gpu, "setRendererUseVulkan", backend == GpuBackend.GFXSTREAM)
-        when (backend) {
-            GpuBackend.VIRGL -> {
-                call(gpu, "setBackend", "virglrenderer")
-                call(gpu, "setContextTypes", arrayOf("virgl2"))
-            }
-            GpuBackend.GFXSTREAM -> {
-                // The same values Google's Terminal app uses.
-                call(gpu, "setBackend", "gfxstream")
-                call(gpu, "setContextTypes", arrayOf("gfxstream-vulkan", "gfxstream-composer"))
-                call(
-                    gpu, "setRendererFeatures",
-                    "VulkanDisableCoherentMemoryAndEmulate:enabled;" +
-                        "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled",
-                )
-            }
-            GpuBackend.SOFTWARE -> error("software rendering has no GPU")
+        call(gpu, "setRendererUseSurfaceless", gles || gfxstream)
+        call(gpu, "setRendererUseVulkan", gfxstream)
+        if (gfxstream) {
+            call(
+                gpu, "setRendererFeatures",
+                "VulkanDisableCoherentMemoryAndEmulate:enabled;" +
+                    "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled",
+            )
         }
+        val (name, contexts) = when (backend) {
+            GpuBackend.VIRGL -> "virglrenderer" to arrayOf("virgl2")
+            GpuBackend.GFXSTREAM -> "gfxstream" to arrayOf("gfxstream-vulkan", "gfxstream-composer")
+            GpuBackend.GFXSTREAM_GLES -> "gfxstream" to arrayOf("gfxstream-gles", "gfxstream-vulkan", "gfxstream-composer")
+            GpuBackend.SOFTWARE -> "2d" to null
+            GpuBackend.MINIMAL -> error("no GPU device")
+        }
+        call(gpu, "setBackend", name)
+        if (contexts != null) call(gpu, "setContextTypes", contexts)
         return call(gpu, "build")
     }
 

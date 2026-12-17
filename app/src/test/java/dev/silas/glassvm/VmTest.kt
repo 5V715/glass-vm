@@ -19,17 +19,31 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class FallbackTest {
+    private fun tried(choice: GraphicsChoice) =
+        generateSequence(choice.backends.first()) { Fallback.after(choice, it, guestAnswered = false) }.toList()
+
     @Test
-    fun `automatic retries once in software when the VM dies before Linux answers`() {
-        assertEquals(GpuBackend.SOFTWARE, Fallback.after(GraphicsChoice.AUTO, GpuBackend.VIRGL, guestAnswered = false))
-        assertNull(Fallback.after(GraphicsChoice.AUTO, GpuBackend.SOFTWARE, guestAnswered = false))
+    fun `automatic ends with the mode that needs the least`() {
+        assertEquals(GpuBackend.entries.toList(), tried(GraphicsChoice.AUTO))
     }
 
     @Test
-    fun `a normal shutdown or an explicit choice is never retried`() {
-        assertNull(Fallback.after(GraphicsChoice.AUTO, GpuBackend.VIRGL, guestAnswered = true))
-        assertNull(Fallback.after(GraphicsChoice.VIRGL, GpuBackend.VIRGL, guestAnswered = false))
-        assertNull(Fallback.after(GraphicsChoice.GFXSTREAM, GpuBackend.GFXSTREAM, guestAnswered = false))
+    fun `an explicit choice never changes to another renderer`() {
+        assertEquals(listOf(GpuBackend.VIRGL), tried(GraphicsChoice.VIRGL_ONLY))
+        assertEquals(setOf("gfxstream"), tried(GraphicsChoice.GFXSTREAM_ONLY).map { it.param }.toSet())
+        assertEquals(setOf("software"), tried(GraphicsChoice.SOFTWARE_ONLY).map { it.param }.toSet())
+    }
+
+    @Test
+    fun `nothing is retried once Linux was up`() {
+        GpuBackend.entries.forEach { assertNull(Fallback.after(GraphicsChoice.AUTO, it, guestAnswered = true)) }
+    }
+
+    @Test
+    fun `only the mode without a GPU device gives up the network`() {
+        // crosvm on the Pixel 9a rejects --net unless the config has a GPU device.
+        GpuBackend.entries.forEach { assertEquals(it.hasGpuDevice, it.hasNetwork) }
+        assertTrue(GpuBackend.SOFTWARE.hasNetwork)
     }
 }
 

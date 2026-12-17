@@ -132,7 +132,7 @@ private fun title(state: VmState) = when (state) {
 private fun GraphicsLine(state: VmState) {
     val (text, problem) = when (state) {
         is VmState.Off -> (state.problem ?: return) to true
-        is VmState.Booting -> "Trying ${state.gpu.param} graphics" to false
+        is VmState.Booting -> "Trying ${state.gpu.label} graphics" to false
         is VmState.Running -> {
             val guest = state.guest ?: return
             if (guest.accelerated) "GPU: ${guest.renderer}" to false

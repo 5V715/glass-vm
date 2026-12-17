@@ -14,6 +14,7 @@ class SystemLogTest {
             "F/libc    (22222): Fatal signal 6 (SIGABRT)",
             "I/GlassVm ( 1111): starting with virgl graphics",
             "D/ViewRootImpl( 1111): noise",
+            "F/DEBUG   (22222):     x0  0000000000000000  x1  0000000000002831",
         )
         assertEquals(
             listOf(

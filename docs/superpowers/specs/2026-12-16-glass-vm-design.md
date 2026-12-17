@@ -56,8 +56,11 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
 - **Control messages:** `u8 type, u32 BE length, payload`. Phone to guest: 1 INPUT (n x `u16 type,
   u16 code, i32 value`), 2 TEXT (UTF-8), 3 SHUTDOWN, 4 START (`u16 width, u16 height, u16 fps`), 5 STOP.
   Guest to phone: 16 HELLO (JSON), 17 ERROR (UTF-8). Maximum length 8 MiB.
-- **Graphics:** Auto tries VirGL; if the VM dies before the guest answers, it restarts once in
-  software mode and says so. gfxstream is a manual, experimental choice.
+- **Graphics:** Auto tries VirGL, gfxstream (Vulkan), gfxstream (with GLES), software with a 2D device,
+  and software without a GPU device, until the guest answers. Found on a Pixel 9a with Android 17:
+  its crosvm has no VirGL ("invalid rutabaga build parameters"), and without a GPU device Android starts
+  a reduced crosvm that rejects `--net`. The guest falls back to software by itself if the GPU driver
+  hangs or the desktop does not start on it.
 - **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.
 - **Image:** `glass-vm-guest.zip` with `vmlinuz`, `initrd.img`, `rootfs.img`, built by CI and imported
   with the file picker. The repo is private, so the app cannot download it itself.

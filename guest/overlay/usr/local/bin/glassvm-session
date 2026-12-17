@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, "/usr/local/lib/glassvm")
 from glassvm_agent import DESKTOP_OK, GPU_INFO, boot_params, classify_renderer  # noqa: E402
@@ -15,19 +16,48 @@ GPU_START_TIMEOUT = 45
 GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
 
 
+def run(command, env, timeout):
+    """Returns the output, or None if the command hangs.
+
+    A program stuck in the GPU driver may not even react to SIGKILL, so nothing waits for it then.
+    """
+    with tempfile.TemporaryFile("w+") as output:
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output,
+                                   stderr=subprocess.STDOUT)
+        try:
+            process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return None
+        output.seek(0)
+        return output.read()
+
+
 def probe(env):
-    """Asks Mesa which renderer it gets on the GPU device. A hanging driver counts as a failure."""
+    """Asks Mesa which renderer it gets on the GPU device."""
     if not os.path.exists("/dev/dri/renderD128"):
         return "no GPU device"
     try:
-        result = subprocess.run(["eglinfo", "-B"], env=env, capture_output=True, text=True, timeout=20)
-    except subprocess.TimeoutExpired:
-        return "GPU driver did not answer"
+        output = run(["eglinfo", "-B"], env, 20)
     except OSError as error:
         return f"probe failed: {error}"
-    section = result.stdout.partition("GBM platform:")[2].partition(" platform:")[0]
+    if output is None:
+        return "GPU driver did not answer"
+    section = output.partition("GBM platform:")[2].partition(" platform:")[0]
     match = re.search(r"renderer(?: string)?:\s*(.+)", section)
+    if not match:
+        print("glassvm: eglinfo says:", *output.splitlines()[:15], sep="\n  ")
     return match.group(1).strip() if match else "no GBM renderer"
+
+
+def explain(env):
+    """Prints what the Vulkan driver says. The console is part of the log in the app."""
+    try:
+        output = run(["vulkaninfo", "--summary"], env, 10)
+    except OSError as error:
+        output = str(error)
+    lines = ["no answer"] if output is None else output.splitlines()[-30:]
+    print("glassvm: vulkaninfo says:", *lines, sep="\n  ", flush=True)
 
 
 params = boot_params()
@@ -42,6 +72,8 @@ accelerated = False
 if mode != "software":
     renderer = probe({**env, **gpu_env})
     accelerated = classify_renderer(renderer)
+    if not accelerated and mode == "gfxstream":
+        explain({**env, **gpu_env})
     if accelerated and os.path.exists(GPU_TRIED) and not os.path.exists(DESKTOP_OK):
         renderer = f"software (the desktop did not start on {renderer})"
         accelerated = False
