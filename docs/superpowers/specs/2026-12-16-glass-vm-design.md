@@ -64,7 +64,11 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   - gfxstream with Terminal's settings creates a Vulkan device on the Mali-G715. Then
     `ResourceUnmapBlob` fails, the next `ResourceMapBlob` gets EEXIST for the KVM slot, and crosvm
     aborts. The same is reported for a Pixel 8 (franticplant/koiTerminal#4). `fixed-blob-mapping=true`
-    uses a single slot, so nothing can collide. Related host fixes: google/gfxstream#206.
+    uses a single slot, so nothing can collide.
+  - Then one GPU program worked and every later one hung. Cause, from Android's 6.1 kernel source: pKVM
+    pins a page on first access, ignores unmaps and refuses to delete memory slots. A reused address
+    still shows the guest the old page. The guest's `virtio_gpu` is therefore patched (`guest/kernel`)
+    to give pages back with the `MEM_RELINQUISH` hypercall when GPU memory is freed.
 - **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.
 - **Image:** `glass-vm-guest.zip` with `vmlinuz`, `initrd.img`, `rootfs.img`, built by CI and imported
   with the file picker. The repo is private, so the app cannot download it itself.

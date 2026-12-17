@@ -220,7 +220,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             runCatching {
                 input.bufferedReader().forEachLine { line ->
                     val clean = line.replace(ANSI, "").filter { it >= ' ' || it == '\t' }.trimEnd()
-                    if (clean.isNotEmpty()) log("$name: ${clean.take(400)}")
+                    if (clean.isNotEmpty() && "cpufreq" !in clean) log("$name: ${clean.take(400)}")
                 }
             }
         }

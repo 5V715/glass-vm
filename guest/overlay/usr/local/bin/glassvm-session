@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Picks the renderer the VM can really use, records it, then starts the desktop."""
+import glob
 import json
 import os
 import re
@@ -16,6 +17,32 @@ GPU_START_TIMEOUT = 45
 GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
 
 
+def show_stuck(pid):
+    """Prints where in the kernel each thread of a hanging program waits."""
+    for task in glob.glob(f"/proc/{pid}/task/*"):
+        details = []
+        for name in ("comm", "wchan", "syscall"):
+            try:
+                with open(f"{task}/{name}") as file:
+                    details.append(file.read().strip())
+            except OSError as error:
+                details.append(str(error))
+        print("glassvm: stuck:", *details, flush=True)
+
+
+def page_release():
+    """How the patched virtio_gpu driver treats freed GPU memory. See guest/kernel."""
+    values = []
+    for name in ("page_release", "released_pages", "retired_pages"):
+        try:
+            with open(f"/sys/module/virtio_gpu/parameters/{name}") as file:
+                values.append(int(file.read()))
+        except OSError:
+            return "unknown"
+    way, released, retired = values
+    return f"{('not needed', 'on', 'not possible')[way]}, {released} pages released, {retired} retired"
+
+
 def run(command, env, timeout):
     """Returns the output, or None if the command hangs.
 
@@ -27,6 +54,7 @@ def run(command, env, timeout):
         try:
             process.wait(timeout)
         except subprocess.TimeoutExpired:
+            show_stuck(process.pid)
             process.kill()
             return None
         output.seek(0)
@@ -72,7 +100,12 @@ accelerated = False
 if mode != "software":
     renderer = probe({**env, **gpu_env})
     accelerated = classify_renderer(renderer)
-    if not accelerated and mode == "gfxstream":
+    if accelerated:
+        # The second program gets GPU memory at addresses that the first one has used.
+        second = probe({**env, **gpu_env})
+        if not classify_renderer(second):
+            renderer, accelerated = f"the second GPU program failed: {second}", False
+    elif mode == "gfxstream":
         explain({**env, **gpu_env})
     if accelerated and os.path.exists(GPU_TRIED) and not os.path.exists(DESKTOP_OK):
         renderer = f"software (the desktop did not start on {renderer})"
@@ -85,6 +118,7 @@ else:
 with open(GPU_INFO, "w") as file:
     json.dump({"mode": mode, "renderer": renderer, "accelerated": accelerated}, file)
 print(f"glassvm: mode={mode} accelerated={accelerated} renderer={renderer}", flush=True)
+print(f"glassvm: GPU memory release: {page_release()}", flush=True)
 
 layout = params.get("xkb", "us")
 if not re.fullmatch(r"[a-z]{2,8}", layout):
@@ -117,6 +151,7 @@ except subprocess.TimeoutExpired:
         code = desktop.wait()
     else:
         print("glassvm: the desktop did not start on the GPU in time", flush=True)
+        show_stuck(desktop.pid)
         desktop.kill()
         code = 1
 sys.exit(code)

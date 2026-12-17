@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="$PWD/out"
 root="$(mktemp -d)"
-trap 'rm -rf "$root"' EXIT
+trap 'umount -q "$root/proc" || true; rm -rf --one-file-system "$root"' EXIT
 mkdir -p "$out"
 
 make -C present clean glassvm-present
@@ -31,6 +31,15 @@ chroot "$root" visudo --check
 chroot "$root" systemctl enable glassvm-desktop seatd systemd-networkd systemd-resolved systemd-timesyncd
 chroot "$root" systemctl mask systemd-networkd-wait-online
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+
+# depmod prefers the updates directory over the driver that came with the kernel.
+kernel="$(basename "$(ls -d "$root"/lib/modules/* | sort -V | tail -1)")"
+kernel/build.sh "$kernel" "$root/lib/modules/$kernel/updates/virtio-gpu.ko"
+chroot "$root" depmod "$kernel"
+chroot "$root" modinfo -k "$kernel" -F filename virtio_gpu | grep updates/
+mount -t proc proc "$root/proc"
+chroot "$root" update-initramfs -u -k "$kernel"
+umount "$root/proc"
 chroot "$root" apt-get clean
 rm -rf "$root"/var/lib/apt/lists/*
 

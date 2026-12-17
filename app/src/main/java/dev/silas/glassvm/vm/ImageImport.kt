@@ -11,7 +11,7 @@ import kotlin.concurrent.thread
 data class ImportState(val installed: Boolean, val bytes: Long? = null, val error: String? = null)
 
 /** Runs one import at a time. It belongs to the app, so it survives the activity. */
-class ImageImport(private val image: GuestImage, private val resolver: ContentResolver) {
+class ImageImport(private val image: GuestImage, private val resolver: ContentResolver, private val onInstalled: () -> Unit) {
     private val mutable = MutableStateFlow(ImportState(image.isInstalled))
     val state: StateFlow<ImportState> = mutable
 
@@ -24,6 +24,7 @@ class ImageImport(private val image: GuestImage, private val resolver: ContentRe
             val error = try {
                 val input = resolver.openInputStream(uri) ?: throw IOException("the file cannot be opened")
                 input.use { image.install(it) { bytes -> mutable.value = mutable.value.copy(bytes = bytes) } }
+                onInstalled()
                 null
             } catch (e: Exception) {
                 e.message ?: e.toString()

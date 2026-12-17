@@ -13,7 +13,7 @@ import java.io.File
 class GlassVmApp : Application() {
     val avf by lazy { Avf(this) }
     val image by lazy { GuestImage(File(filesDir, "vm").apply { mkdirs() }) }
-    val imports by lazy { ImageImport(image, contentResolver) }
+    val imports by lazy { ImageImport(image, contentResolver, settings::forgetBroken) }
     val settings by lazy { SettingsStore(this) }
     val vm by lazy { VmController(avf, image, settings) }
 }

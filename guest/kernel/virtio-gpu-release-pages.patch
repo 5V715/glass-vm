@@ -1,0 +1,127 @@
+Give GPU memory pages back to Android's hypervisor before their address is used again.
+
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+index a8ff06d..7d321a3 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
+@@ -477,6 +477,7 @@ void virtio_gpu_fence_event_process(struct virtio_gpu_device *vdev,
+ 
+ /* virtgpu_object.c */
+ void virtio_gpu_cleanup_object(struct virtio_gpu_object *bo);
++void virtio_gpu_init_page_release(void);
+ struct drm_gem_object *virtio_gpu_create_object(struct drm_device *dev,
+ 						size_t size);
+ int virtio_gpu_object_create(struct virtio_gpu_device *vgdev,
+diff --git a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
+index f402bef..67e960c 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
+@@ -192,6 +192,7 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 			 (unsigned long)vgdev->host_visible_region.addr,
+ 			 (unsigned long)vgdev->host_visible_region.len);
+ 		vgdev->has_host_visible = true;
++		virtio_gpu_init_page_release();
+ 		drm_mm_init(&vgdev->host_visible_mm,
+ 			    (unsigned long)vgdev->host_visible_region.addr,
+ 			    (unsigned long)vgdev->host_visible_region.len);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_object.c b/drivers/gpu/drm/virtio/virtgpu_object.c
+index c4f8cdf..de8c1c7 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_object.c
++++ b/drivers/gpu/drm/virtio/virtgpu_object.c
+@@ -23,9 +23,12 @@
+  * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include <linux/arm-smccc.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/moduleparam.h>
+ 
++#include <asm/hypervisor.h>
++
+ #include "virtgpu_drv.h"
+ 
+ static int virtio_gpu_virglrenderer_workaround = 1;
+@@ -61,6 +64,70 @@ static void virtio_gpu_resource_id_put(struct virtio_gpu_device *vgdev, uint32_t
+ 	}
+ }
+ 
++/*
++ * Android's hypervisor (pKVM) pins a host page on the guest's first access, and keeps it at that
++ * guest address even after the host has unmapped the blob. The next blob at the same address
++ * would then show the guest the old page, while the host uses the new one. So the guest has to
++ * give the pages back. The call is in no upstream header.
++ */
++#define PKVM_FUNC_MEM_RELINQUISH 9
++#define PKVM_MEM_RELINQUISH \
++	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_64, \
++			   ARM_SMCCC_OWNER_VENDOR_HYP, PKVM_FUNC_MEM_RELINQUISH)
++
++/* 0: not needed, 1: pages are given back, 2: not possible, so addresses are never used again */
++static int page_release;
++module_param(page_release, int, 0444);
++static unsigned long released_pages;
++module_param(released_pages, ulong, 0444);
++static unsigned long retired_pages;
++module_param(retired_pages, ulong, 0444);
++
++void virtio_gpu_init_page_release(void)
++{
++	if (kvm_arm_hyp_service_available(PKVM_FUNC_MEM_RELINQUISH))
++		page_release = 1;
++	else if (kvm_arm_hyp_service_available(ARM_SMCCC_KVM_FUNC_HYP_MEMINFO))
++		page_release = 2;
++}
++
++/* Returns whether the addresses may be used for another blob. */
++static bool virtio_gpu_release_pages(struct drm_mm_node *node)
++{
++	struct arm_smccc_res res;
++	u64 addr;
++
++	if (page_release != 1)
++		return page_release == 0;
++
++	for (addr = node->start; addr < node->start + node->size; addr += PAGE_SIZE) {
++		arm_smccc_1_1_hvc(PKVM_MEM_RELINQUISH, addr, 0, 0, &res);
++		if (res.a0 != SMCCC_RET_SUCCESS)
++			return false;
++		released_pages++;
++		cond_resched();
++	}
++	return true;
++}
++
++static void virtio_gpu_free_vram_node(struct virtio_gpu_device *vgdev, struct drm_mm_node *node)
++{
++	struct drm_mm_node *retired = NULL;
++
++	if (!virtio_gpu_release_pages(node)) {
++		retired = kzalloc(sizeof(*retired), GFP_KERNEL | __GFP_NOFAIL);
++		retired->start = node->start;
++		retired->size = node->size;
++		retired_pages += node->size >> PAGE_SHIFT;
++	}
++
++	spin_lock(&vgdev->host_visible_lock);
++	drm_mm_remove_node(node);
++	if (retired)
++		WARN_ON(drm_mm_reserve_node(&vgdev->host_visible_mm, retired));
++	spin_unlock(&vgdev->host_visible_lock);
++}
++
+ void virtio_gpu_cleanup_object(struct virtio_gpu_object *bo)
+ {
+ 	struct virtio_gpu_device *vgdev = bo->base.base.dev->dev_private;
+@@ -71,11 +138,8 @@ void virtio_gpu_cleanup_object(struct virtio_gpu_object *bo)
+ 	} else if (virtio_gpu_is_vram(bo)) {
+ 		struct virtio_gpu_object_vram *vram = to_virtio_gpu_vram(bo);
+ 
+-		spin_lock(&vgdev->host_visible_lock);
+ 		if (drm_mm_node_allocated(&vram->vram_node))
+-			drm_mm_remove_node(&vram->vram_node);
+-
+-		spin_unlock(&vgdev->host_visible_lock);
++			virtio_gpu_free_vram_node(vgdev, &vram->vram_node);
+ 
+ 		drm_gem_free_mmap_offset(&vram->base.base.base);
+ 		drm_gem_object_release(&vram->base.base.base);

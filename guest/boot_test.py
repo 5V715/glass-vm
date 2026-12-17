@@ -115,6 +115,9 @@ try:
     print("HELLO", info)
     assert info["accelerated"] is False and info["renderer"] == "software (selected)"
 
+    console = (OUT / "console.log").read_text(errors="replace")
+    assert "GPU memory release: not needed" in console, "the patched GPU driver is not loaded"
+
     def receive():
         try:
             while True:
