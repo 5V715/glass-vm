@@ -32,7 +32,7 @@ try:
         sys.exit("the GPU test did not finish")
 finally:
     qemu.kill()
-lines = [line for line in text.splitlines() if "glassvm: " in line or "renderer string" in line or "FPS" in line]
+lines = [line for line in text.splitlines() if "glassvm: " in line or "FPS" in line]
 print(*lines, sep="\n")
-assert any("renderer string" in line and "zink" in line for line in lines), "OpenGL does not run on Vulkan"
+assert any("app sees: " in line and "zink" in line for line in lines), "OpenGL does not run on Vulkan"
 assert any("FPS" in line for line in lines), "no frames were drawn"

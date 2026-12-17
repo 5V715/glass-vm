@@ -3,7 +3,7 @@
 # mode survives real rendering, and the log gets the frame rate.
 done="$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE"
 [ -e "$done" ] && exit
-eglinfo -B -p wayland | grep -i 'renderer string' | sort -u
+eglinfo -B -p wayland 2>&1 | grep -i 'renderer\|error\|failed' | sort -u | sed 's/^/glassvm: app sees: /'
 echo "glassvm: GPU test starts"
 seconds=$(sed -n 's/.*glassvm.gputest=\([0-9]*\).*/\1/p' /proc/cmdline)
 timeout "${seconds:-7}" stdbuf -oL es2gears_wayland
