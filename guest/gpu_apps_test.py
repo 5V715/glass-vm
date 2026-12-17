@@ -10,29 +10,35 @@ import sys
 import time
 
 OUT = pathlib.Path(__file__).parent / "out"
-CONSOLE = OUT / "console-gpu-apps.log"
 
-with open(CONSOLE, "wb") as console:
-    qemu = subprocess.Popen([
-        "qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-smp", "4", "-m", "3072", "-nographic",
-        "-kernel", str(OUT / "vmlinuz"), "-initrd", str(OUT / "initrd.img"),
-        "-drive", f"file={OUT / 'rootfs.img'},if=virtio,format=raw,snapshot=on",
-        "-append", "root=/dev/vda rw console=ttyAMA0 drm_kms_helper.fbdev_emulation=0 "
-                   "glassvm.gpu=lavapipe-apps glassvm.listen=tcp glassvm.gputest=60",
-        "-device", "virtio-gpu-pci",
-    ], stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT)
-try:
-    deadline = time.time() + 900
-    while time.time() < deadline and qemu.poll() is None:
-        time.sleep(2)
-        text = CONSOLE.read_text(errors="replace")
-        if "GPU test survived" in text:
-            break
-    else:
-        sys.exit("the GPU test did not finish")
-finally:
-    qemu.kill()
-lines = [line for line in text.splitlines() if "glassvm: " in line or "FPS" in line]
-print(*lines, sep="\n")
-assert any("app sees: " in line and "zink" in line for line in lines), "OpenGL does not run on Vulkan"
-assert any("FPS" in line for line in lines), "no frames were drawn"
+
+def test(level):
+    path = OUT / f"console-gpu-apps-{level}.log"
+    with open(path, "wb") as console:
+        qemu = subprocess.Popen([
+            "qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-smp", "4", "-m", "3072", "-nographic",
+            "-kernel", str(OUT / "vmlinuz"), "-initrd", str(OUT / "initrd.img"),
+            "-drive", f"file={OUT / 'rootfs.img'},if=virtio,format=raw,snapshot=on",
+            "-append", "root=/dev/vda rw console=ttyAMA0 loglevel=4 drm_kms_helper.fbdev_emulation=0 printk.devkmsg=on "
+                       f"glassvm.gpu=lavapipe-apps glassvm.vk={level} glassvm.listen=tcp glassvm.gputest=25",
+            "-device", "virtio-gpu-pci",
+        ], stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT)
+    text = ""
+    try:
+        deadline = time.time() + 300
+        while time.time() < deadline and qemu.poll() is None and "GPU test survived\n" not in text.replace("\r", ""):
+            time.sleep(2)
+            text = path.read_text(errors="replace")
+    finally:
+        qemu.kill()
+    lines = [line for line in text.splitlines() if "glassvm: " in line or "FPS" in line]
+    calls = [line for line in text.splitlines() if "] vk " in line]
+    print(f"---- {level}", *lines, f"{len(calls)} recorded calls, for example:", *calls[:3], sep="\n")
+    print(*[line for line in calls if "CreateShaderModule bytes" in line][:2], sep="\n")
+    return (any("app sees: " in line and "zink" in line for line in lines) and any("FPS" in line for line in lines)
+            and any("CmdDraw" in line for line in calls))
+
+
+failed = [level for level in ("safe", "basic", "plain") if not test(level)]
+if failed:
+    sys.exit(f"OpenGL does not work with: {failed}")

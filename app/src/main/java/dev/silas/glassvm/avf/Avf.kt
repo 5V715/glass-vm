@@ -16,7 +16,6 @@ class AvfException(message: String, cause: Throwable? = null) : Exception(messag
 
 private const val COHERENT = "VulkanDisableCoherentMemoryAndEmulate:enabled"
 private const val UDMABUF = "VulkanAllocateHostVisibleAsUdmabuf:enabled;ExternalBlob:enabled"
-private const val SYSTEM_BLOB = "SystemBlob:enabled;ExternalBlob:enabled"
 
 /**
  * A crosvm GPU option without a setter in Android's API. virtmgr joins all GPU settings with commas,
@@ -31,8 +30,8 @@ private const val FIXED_MAPPING = ",fixed-blob-mapping=true"
 /**
  * What the VM gets for graphics. [param] is the guest's `glassvm.gpu` boot parameter.
  *
- * gfxstream has several ways to share GPU memory with the VM. Which one works depends on the phone's
- * GPU driver, kernel and gfxstream version, so they are separate entries that can be tried in turn.
+ * [vulkan] is its `glassvm.vk` boot parameter: how much of the phone's Vulkan driver OpenGL programs
+ * use. With all features Android's side crashes on a Pixel 9a as soon as something is drawn.
  *
  * Android 17 on a Pixel 9a starts a reduced crosvm when the config has no GPU device. It knows
  * neither `--net` nor `--gpu`. So [SOFTWARE] still asks for a plain 2D device, to get the full
@@ -44,21 +43,24 @@ enum class GpuBackend(
     internal val crosvmName: String?,
     internal val contexts: List<String> = emptyList(),
     internal val features: String? = null,
+    val vulkan: String = "plain",
 ) {
     VIRGL("virgl", "VirGL", "virglrenderer", listOf("virgl2")),
 
-    /** Apps render on the GPU, the CPU puts their windows together. Works around the crash of [GFXSTREAM_FULL]. */
-    GFXSTREAM_APPS("gfxstream-apps", "GPU for apps", "$COHERENT;$UDMABUF$FIXED_MAPPING"),
-    GFXSTREAM_APPS_SYSTEM("gfxstream-apps", "GPU for apps (system memory)", "$COHERENT;$SYSTEM_BLOB$FIXED_MAPPING"),
+    /** The desktop and the apps use the GPU. */
+    GFXSTREAM_FULL("gfxstream", "safe", "GPU for everything"),
 
-    /** The desktop itself uses the GPU too. Crashes Android's gfxstream on a Pixel 9a. */
-    GFXSTREAM_FULL("gfxstream", "GPU for everything", "$COHERENT;$UDMABUF$FIXED_MAPPING"),
+    /** Apps render on the GPU, the CPU puts their windows together. No GPU memory is shared between programs. */
+    GFXSTREAM_APPS("gfxstream-apps", "safe", "GPU for apps"),
+    GFXSTREAM_APPS_BASIC("gfxstream-apps", "basic", "GPU for apps (fewest features)"),
+    GFXSTREAM_APPS_PLAIN("gfxstream-apps", "plain", "GPU for apps (all features)"),
     SOFTWARE("software", "software", "2d", emptyList()),
     MINIMAL("software", "software without network", null, emptyList()),
     ;
 
-    constructor(param: String, label: String, features: String) :
-        this(param, label, "gfxstream", listOf("gfxstream-vulkan", "gfxstream-composer"), features)
+    constructor(param: String, vulkan: String, label: String) : this(
+        param, label, "gfxstream", listOf("gfxstream-vulkan", "gfxstream-composer"), "$COHERENT;$UDMABUF$FIXED_MAPPING", vulkan,
+    )
 
     val isGpu get() = param != "software"
     val hasGpuDevice get() = crosvmName != null
@@ -91,7 +93,7 @@ data class VmSpec(
             // The picture goes through the shared memory. A text console on the GPU device would only
             // give the host's renderer a screen to show, which some of them crash on.
             "drm_kms_helper.fbdev_emulation=0",
-            "glassvm.gpu=${gpu.param}", "glassvm.xkb=$keyboardLayout",
+            "glassvm.gpu=${gpu.param}", "glassvm.vk=${gpu.vulkan}", "printk.devkmsg=on", "glassvm.xkb=$keyboardLayout",
         )
 
     companion object {

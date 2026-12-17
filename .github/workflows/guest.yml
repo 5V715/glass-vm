@@ -40,7 +40,7 @@ jobs:
 
       - name: GPU for apps test
         timeout-minutes: 20
-        run: python3 guest/gpu_apps_test.py || { tail -c 12000 guest/out/console-gpu-apps.log; exit 1; }
+        run: python3 guest/gpu_apps_test.py || { tail -c 6000 guest/out/console-gpu-apps-*.log; exit 1; }
 
       - name: Show the end of the console log
         if: always()

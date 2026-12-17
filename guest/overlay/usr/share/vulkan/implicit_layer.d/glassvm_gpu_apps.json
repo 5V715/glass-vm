@@ -6,8 +6,8 @@
     "library_path": "/usr/local/lib/glassvm/libglassvm_gpu_apps.so",
     "api_version": "1.4.0",
     "implementation_version": "1",
-    "description": "GPU rendering for apps without shared GPU buffers",
-    "enable_environment": { "GLASSVM_GPU_APPS": "1" },
-    "disable_environment": { "GLASSVM_GPU_APPS_OFF": "1" }
+    "description": "Works around problems of Android's GPU access for VMs",
+    "enable_environment": { "GLASSVM_VK_LAYER": "1" },
+    "disable_environment": { "GLASSVM_VK_LAYER_OFF": "1" }
   }
 }

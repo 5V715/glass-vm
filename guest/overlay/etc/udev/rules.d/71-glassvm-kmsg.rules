@@ -1,0 +1,2 @@
+# The recorder in guest/vulkan-layer/trace.c writes there.
+KERNEL=="kmsg", MODE="0622"

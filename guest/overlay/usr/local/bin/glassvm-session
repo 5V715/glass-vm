@@ -16,6 +16,47 @@ GPU_TRIED = "/run/glassvm/gpu-tried"
 GPU_START_TIMEOUT = 45
 GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
 LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
+# What Mesa's gfxstream driver can offer at most, so that tests on another driver are realistic.
+GFXSTREAM_EXTENSIONS = (
+    "VK_KHR_vulkan_memory_model VK_KHR_buffer_device_address VK_KHR_maintenance1 VK_KHR_maintenance2 "
+    "VK_KHR_maintenance3 VK_KHR_bind_memory2 VK_KHR_dedicated_allocation VK_KHR_get_memory_requirements2 "
+    "VK_KHR_sampler_ycbcr_conversion VK_KHR_shader_float16_int8 VK_KHR_timeline_semaphore "
+    "VK_AMD_gpu_shader_half_float VK_NV_shader_subgroup_partitioned VK_KHR_shader_subgroup_extended_types "
+    "VK_EXT_subgroup_size_control VK_EXT_provoking_vertex VK_KHR_line_rasterization "
+    "VK_EXT_line_rasterization VK_KHR_shader_terminate_invocation VK_EXT_transform_feedback "
+    "VK_EXT_primitive_topology_list_restart VK_EXT_index_type_uint8 VK_EXT_load_store_op_none "
+    "VK_EXT_swapchain_colorspace VK_EXT_image_robustness VK_EXT_custom_border_color "
+    "VK_EXT_shader_stencil_export VK_KHR_image_format_list VK_KHR_incremental_present "
+    "VK_KHR_pipeline_executable_properties VK_EXT_queue_family_foreign VK_EXT_scalar_block_layout "
+    "VK_KHR_descriptor_update_template VK_KHR_storage_buffer_storage_class VK_EXT_depth_clip_enable "
+    "VK_KHR_create_renderpass2 VK_EXT_vertex_attribute_divisor VK_EXT_host_query_reset "
+    "VK_KHR_external_semaphore VK_KHR_external_semaphore_fd VK_KHR_external_memory VK_KHR_external_fence "
+    "VK_KHR_external_fence_fd VK_EXT_device_memory_report VK_KHR_imageless_framebuffer "
+    "VK_KHR_synchronization2 VK_EXT_private_data VK_EXT_color_write_enable VK_KHR_swapchain "
+    "VK_KHR_swapchain_mutable_format "
+)
+BASIC_EXTENSIONS = (
+    "VK_KHR_maintenance1 VK_KHR_maintenance2 VK_KHR_maintenance3 VK_KHR_bind_memory2 "
+    "VK_KHR_create_renderpass2 VK_KHR_dedicated_allocation VK_KHR_descriptor_update_template "
+    "VK_KHR_external_fence VK_KHR_external_memory VK_KHR_external_semaphore "
+    "VK_KHR_get_memory_requirements2 VK_KHR_image_format_list VK_KHR_imageless_framebuffer "
+    "VK_KHR_storage_buffer_storage_class VK_KHR_swapchain VK_KHR_swapchain_mutable_format "
+    "VK_KHR_timeline_semaphore VK_EXT_scalar_block_layout "
+)
+# How much of the Vulkan driver OpenGL programs may use (glassvm.vk=). See guest/vulkan-layer.
+LEVELS = {
+    "plain": {},
+    "safe": {"GLASSVM_VK_LEVEL": "safe"},
+    "basic": {
+        "GLASSVM_VK_LEVEL": "safe",
+        "GLASSVM_VK_EXTENSIONS": BASIC_EXTENSIONS,
+        # No background work, no optimized second versions of pipelines, few descriptor sets.
+        "ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync",
+        "ZINK_DESCRIPTORS": "lazy",
+        "mesa_glthread": "false",
+        "GALLIUM_THREAD": "0",
+    },
+}
 
 
 def show_stuck(pid):
@@ -111,6 +152,11 @@ elif apps_only:
         # Firefox would take this setup for a software renderer.
         "MOZ_WEBRENDER": "1",
     }
+level = params.get("vk", "plain")
+if gpu_env:
+    gpu_env.update({"GLASSVM_VK_LAYER": "1", **LEVELS.get(level, {})})
+if mode == "lavapipe-apps":
+    gpu_env.setdefault("GLASSVM_VK_EXTENSIONS", GFXSTREAM_EXTENSIONS)
 
 
 def is_gpu(renderer):
@@ -135,13 +181,13 @@ if mode != "software":
         accelerated = False
 if accelerated:
     env.update(gpu_env)
-    env["GLASSVM_GPU_MODE"] = mode
+    env["GLASSVM_GPU_MODE"] = f"{mode}-{level}"
 else:
     env.update({"LIBGL_ALWAYS_SOFTWARE": "1"})
 
 with open(GPU_INFO, "w") as file:
     json.dump({"mode": mode, "renderer": renderer, "accelerated": accelerated}, file)
-print(f"glassvm: mode={mode} accelerated={accelerated} renderer={renderer}", flush=True)
+print(f"glassvm: mode={mode} vk={level} accelerated={accelerated} renderer={renderer}", flush=True)
 print(f"glassvm: GPU memory release: {page_release()}", flush=True)
 
 layout = params.get("xkb", "us")

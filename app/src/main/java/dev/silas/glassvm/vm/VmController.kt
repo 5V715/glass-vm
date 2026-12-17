@@ -224,7 +224,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             runCatching {
                 input.bufferedReader().forEachLine { line ->
                     val clean = line.replace(ANSI, "").filter { it >= ' ' || it == '\t' }.trimEnd()
-                    if (clean.isNotEmpty() && "cpufreq" !in clean) log("$name: ${clean.take(400)}")
+                    if (clean.isNotEmpty() && "cpufreq" !in clean) log("$name: ${clean.take(500)}")
                 }
             }
         }
@@ -238,7 +238,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
         val DEVICE = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.DISPLAY}, " +
             "${Os.sysconf(OsConstants._SC_PAGESIZE) / 1024} KB pages"
         const val SHUTDOWN_TIMEOUT_NS = 30_000_000_000L
-        const val LOG_LINES = 2000
+        const val LOG_LINES = 5000
         val ANSI = Regex("\u001b\\[[0-9;?]*[A-Za-z]")
     }
 }

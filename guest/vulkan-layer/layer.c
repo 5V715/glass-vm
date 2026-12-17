@@ -1,14 +1,23 @@
 /*
- * Vulkan layer for "GPU for apps" mode. Apps render on the GPU and pass finished frames to the
- * desktop as plain shared memory.
+ * Vulkan layer between programs and the GPU driver. GLASSVM_VK_LAYER=1 loads it.
  *
- * - It hides the extensions for sharing GPU memory. Creating such a buffer crashes Android's side
- *   of gfxstream on a Pixel 9a, which takes the whole VM down.
+ * GLASSVM_GPU_APPS=1 is for "GPU for apps" mode. Apps render on the GPU and pass finished frames to
+ * the desktop as plain shared memory.
+ *
+ * - It hides the extensions for sharing GPU memory, so no such buffers are created.
  * - It reports the GPU as a CPU device. Mesa's OpenGL driver (zink) passes frames as shared memory
  *   only for those.
  *
- * It works on instance level only, so it costs nothing while rendering.
+ * Newer features may crash Android's side, so two variables make the driver look simpler:
+ * - GLASSVM_VK_LEVEL=safe reports Vulkan 1.1. Mesa then uses the older shader format (SPIR-V 1.3) and
+ *   the older draw calls. It also hides geometry shaders, which crash the compiler of some Mali GPUs.
+ * - GLASSVM_VK_EXTENSIONS lists the only extensions that may be used, separated by spaces.
+ *
+ * It works on instance level only, so it costs nothing while rendering. The exception is the
+ * recorder for tests, see trace.c.
  */
+#include "trace.h"
+
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -27,6 +36,8 @@ struct instance {
     PFN_vkGetPhysicalDeviceProperties properties;
     PFN_vkGetPhysicalDeviceProperties2 properties2;
     PFN_vkEnumerateDeviceExtensionProperties extensions;
+    PFN_vkGetPhysicalDeviceFeatures features;
+    PFN_vkGetPhysicalDeviceFeatures2 features2;
 };
 
 static struct instance instances[MAX_INSTANCES];
@@ -37,6 +48,17 @@ static const char *const HIDDEN[] = {
     "VK_EXT_external_memory_dma_buf",
     "VK_EXT_image_drm_format_modifier",
 };
+
+static bool is_apps_mode(void) {
+    const char *value = getenv("GLASSVM_GPU_APPS");
+    return value && *value == '1';
+}
+
+static bool is_simplified(void) {
+    const char *level = getenv("GLASSVM_VK_LEVEL");
+    return level && !strcmp(level, "safe");
+}
+
 
 /* The loader puts the same dispatch pointer into an instance and its physical devices. */
 static void *key_of(const void *handle) { return *(void *const *)handle; }
@@ -72,9 +94,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_instance(const VkInstanceCreateInfo
         .properties = NEXT(vkGetPhysicalDeviceProperties),
         .properties2 = NEXT(vkGetPhysicalDeviceProperties2),
         .extensions = NEXT(vkEnumerateDeviceExtensionProperties),
+        .features = NEXT(vkGetPhysicalDeviceFeatures),
+        .features2 = NEXT(vkGetPhysicalDeviceFeatures2),
     };
     if (!new.properties2)
         new.properties2 = (PFN_vkGetPhysicalDeviceProperties2)get_proc(*out, "vkGetPhysicalDeviceProperties2KHR");
+
+    if (!new.features2)
+        new.features2 = (PFN_vkGetPhysicalDeviceFeatures2)get_proc(*out, "vkGetPhysicalDeviceFeatures2KHR");
 
     bool stored = false;
     pthread_mutex_lock(&lock);
@@ -96,20 +123,51 @@ static VKAPI_ATTR void VKAPI_CALL destroy_instance(VkInstance handle, const VkAl
     instance.destroy(handle, allocator);
 }
 
+static void change_properties(VkPhysicalDeviceProperties *properties) {
+    if (is_apps_mode()) properties->deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+    if (is_simplified() && properties->apiVersion > VK_API_VERSION_1_1) properties->apiVersion = VK_API_VERSION_1_1;
+}
+
 static VKAPI_ATTR void VKAPI_CALL get_properties(VkPhysicalDevice device, VkPhysicalDeviceProperties *out) {
     find(device).properties(device, out);
-    out->deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+    change_properties(out);
 }
 
 static VKAPI_ATTR void VKAPI_CALL get_properties2(VkPhysicalDevice device, VkPhysicalDeviceProperties2 *out) {
     find(device).properties2(device, out);
-    out->properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+    change_properties(&out->properties);
+}
+
+static VKAPI_ATTR void VKAPI_CALL get_features(VkPhysicalDevice device, VkPhysicalDeviceFeatures *out) {
+    find(device).features(device, out);
+    if (is_simplified()) out->geometryShader = VK_FALSE;
+}
+
+static VKAPI_ATTR void VKAPI_CALL get_features2(VkPhysicalDevice device, VkPhysicalDeviceFeatures2 *out) {
+    find(device).features2(device, out);
+    if (is_simplified()) out->features.geometryShader = VK_FALSE;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
+                                                    const VkAllocationCallbacks *allocator, VkDevice *out) {
+    VkLayerDeviceCreateInfo *link = (VkLayerDeviceCreateInfo *)info->pNext;
+    while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO))
+        link = (VkLayerDeviceCreateInfo *)link->pNext;
+    if (!link) return VK_ERROR_INITIALIZATION_FAILED;
+    PFN_vkGetInstanceProcAddr get_instance = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+    PFN_vkGetDeviceProcAddr get_device = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
+    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+    return trace_create_device(get_instance, get_device, gpu, info, allocator, out);
 }
 
 static bool is_hidden(const char *name) {
-    for (size_t i = 0; i < sizeof(HIDDEN) / sizeof(*HIDDEN); i++)
+    for (size_t i = 0; is_apps_mode() && i < sizeof(HIDDEN) / sizeof(*HIDDEN); i++)
         if (!strcmp(name, HIDDEN[i])) return true;
-    return false;
+    const char *allowed = getenv("GLASSVM_VK_EXTENSIONS");
+    size_t length = strlen(name);
+    for (const char *at = allowed; at && (at = strstr(at, name)); at += length)
+        if ((at == allowed || at[-1] == ' ') && (!at[length] || at[length] == ' ')) return false;
+    return allowed != NULL;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL get_extensions(VkPhysicalDevice device, const char *layer, uint32_t *count,
@@ -155,10 +213,14 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL get_instance_proc(VkInstance han
         {"vkGetPhysicalDeviceProperties", (PFN_vkVoidFunction)get_properties},
         {"vkGetPhysicalDeviceProperties2", (PFN_vkVoidFunction)get_properties2},
         {"vkGetPhysicalDeviceProperties2KHR", (PFN_vkVoidFunction)get_properties2},
+        {"vkGetPhysicalDeviceFeatures", (PFN_vkVoidFunction)get_features},
+        {"vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)get_features2},
+        {"vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)get_features2},
         {"vkEnumerateDeviceExtensionProperties", (PFN_vkVoidFunction)get_extensions},
     };
     for (size_t i = 0; i < sizeof(own) / sizeof(*own); i++)
         if (!strcmp(name, own[i].name)) return own[i].function;
+    if (trace_wanted() && !strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunction)create_device;
     if (!handle) return NULL;
     struct instance instance = find(handle);
     return instance.get_proc ? instance.get_proc(handle, name) : NULL;
@@ -168,7 +230,7 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkN
     if (interface->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
     interface->loaderLayerInterfaceVersion = 2;
     interface->pfnGetInstanceProcAddr = get_instance_proc;
-    interface->pfnGetDeviceProcAddr = NULL;
+    interface->pfnGetDeviceProcAddr = trace_wanted() ? trace_get_device_proc : NULL;
     interface->pfnGetPhysicalDeviceProcAddr = NULL;
     return VK_SUCCESS;
 }
