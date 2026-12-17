@@ -3,6 +3,7 @@
 # An image, because software rendering fades a plain colour towards the screen's edges.
 swaybg -m tile -i /usr/local/share/glassvm/wallpaper.png &
 waybar &
+[ -n "$GLASSVM_GPU_MODE" ] && glassvm-gpu-test &
 while true; do
     /usr/bin/python3 /usr/local/lib/glassvm/glassvm_agent.py
     sleep 1

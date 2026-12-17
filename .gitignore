@@ -9,3 +9,4 @@ build/
 /guest/present/glassvm-present
 /guest/present/*-protocol.*
 .cxx/
+/guest/vulkan-layer/*.so

@@ -56,7 +56,7 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
 - **Control messages:** `u8 type, u32 BE length, payload`. Phone to guest: 1 INPUT (n x `u16 type,
   u16 code, i32 value`), 2 TEXT (UTF-8), 3 SHUTDOWN, 4 START (`u16 width, u16 height, u16 fps`), 5 STOP.
   Guest to phone: 16 HELLO (JSON), 17 ERROR (UTF-8). Maximum length 8 MiB.
-- **Graphics:** Auto goes through VirGL, seven gfxstream modes and software until one works. A GPU mode
+- **Graphics:** Auto goes through VirGL, three gfxstream modes and software until one works. A GPU mode
   counts only if Linux reports the GPU as its renderer and the VM survives. Failures are remembered per
   Android build and app version. Found on a Pixel 9a with Android 17 (December 2026):
   - No VirGL in its crosvm ("invalid rutabaga build parameters").
@@ -69,6 +69,10 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     pins a page on first access, ignores unmaps and refuses to delete memory slots. A reused address
     still shows the guest the old page. The guest's `virtio_gpu` is therefore patched (`guest/kernel`)
     to give pages back with the `MEM_RELINQUISH` hypercall when GPU memory is freed.
+  - With that, GPU programs run, but crosvm dies with SIGSEGV when the desktop starts on the GPU. Likely
+    cause, not proven: a shared (dma-buf) image is backed by an Android hardware buffer with another
+    layout. "GPU for apps" avoids such images: the desktop is drawn by the CPU, apps render on the GPU
+    and pass frames as shared memory. A Vulkan layer (`guest/vulkan-layer`) hides the extensions.
 - **Guest boot parameters:** also `glassvm.gpu=virgl|gfxstream|software`, `glassvm.xkb=<layout>`.
 - **Image:** `glass-vm-guest.zip` with `vmlinuz`, `initrd.img`, `rootfs.img`, built by CI and imported
   with the file picker. The repo is private, so the app cannot download it itself.

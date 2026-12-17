@@ -1,0 +1,13 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_GLASSVM_gpu_apps",
+    "type": "GLOBAL",
+    "library_path": "/usr/local/lib/glassvm/libglassvm_gpu_apps.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "GPU rendering for apps without shared GPU buffers",
+    "enable_environment": { "GLASSVM_GPU_APPS": "1" },
+    "disable_environment": { "GLASSVM_GPU_APPS_OFF": "1" }
+  }
+}

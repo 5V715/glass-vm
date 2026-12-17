@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm ipxe-qemu python3-numpy python3-pil \
-            mmdebstrap debian-archive-keyring gcc libwayland-dev libwayland-bin pkg-config
+            mmdebstrap debian-archive-keyring gcc libwayland-dev libwayland-bin pkg-config libvulkan-dev
 
       - name: Agent tests
         working-directory: guest/agent
@@ -38,6 +38,10 @@ jobs:
         timeout-minutes: 35
         run: python3 guest/boot_test.py
 
+      - name: GPU for apps test
+        timeout-minutes: 20
+        run: python3 guest/gpu_apps_test.py || { tail -c 12000 guest/out/console-gpu-apps.log; exit 1; }
+
       - name: Show the end of the console log
         if: always()
         run: tail -c 12000 guest/out/console.log || true
@@ -48,7 +52,7 @@ jobs:
           name: guest-boot-test
           path: |
             guest/out/*.png
-            guest/out/console.log
+            guest/out/console*.log
             guest/out/packages.list
           retention-days: 7
 

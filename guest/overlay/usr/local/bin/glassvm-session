@@ -15,6 +15,7 @@ from glassvm_agent import DESKTOP_OK, GPU_INFO, boot_params, classify_renderer  
 GPU_TRIED = "/run/glassvm/gpu-tried"
 GPU_START_TIMEOUT = 45
 GFXSTREAM_ICD = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
+LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
 
 
 def show_stuck(pid):
@@ -61,7 +62,7 @@ def run(command, env, timeout):
         return output.read()
 
 
-def probe(env):
+def probe(env, platform):
     """Asks Mesa which renderer it gets on the GPU device."""
     if not os.path.exists("/dev/dri/renderD128"):
         return "no GPU device"
@@ -71,11 +72,11 @@ def probe(env):
         return f"probe failed: {error}"
     if output is None:
         return "GPU driver did not answer"
-    section = output.partition("GBM platform:")[2].partition(" platform:")[0]
+    section = output.partition(f"{platform} platform:")[2].partition(" platform:")[0]
     match = re.search(r"renderer(?: string)?:\s*(.+)", section)
     if not match:
         print("glassvm: eglinfo says:", *output.splitlines()[:15], sep="\n  ")
-    return match.group(1).strip() if match else "no GBM renderer"
+    return match.group(1).strip() if match else f"no {platform} renderer"
 
 
 def explain(env):
@@ -92,26 +93,49 @@ params = boot_params()
 mode = params.get("gpu", "software")
 env = dict(os.environ)
 gpu_env = {}
+platform = "GBM"
+# In the "apps" modes the desktop is drawn by the CPU. Only apps use the GPU, and they pass their
+# frames as shared memory. See guest/vulkan-layer. The "lavapipe" mode is for tests.
+apps_only = mode.endswith("-apps")
 if mode == "gfxstream":
     gpu_env = {"VK_DRIVER_FILES": GFXSTREAM_ICD, "MESA_LOADER_DRIVER_OVERRIDE": "zink", "GALLIUM_DRIVER": "zink"}
+elif apps_only:
+    platform = "Surfaceless"
+    gpu_env = {
+        "VK_DRIVER_FILES": LAVAPIPE_ICD if mode == "lavapipe-apps" else GFXSTREAM_ICD,
+        "GLASSVM_GPU_APPS": "1",
+        "MESA_LOADER_DRIVER_OVERRIDE": "zink",
+        # Not software: the layer presents the GPU as a "CPU" to Mesa.
+        "LIBGL_ALWAYS_SOFTWARE": "1",
+        "MESA_VK_WSI_DEBUG": "sw",
+        # Firefox would take this setup for a software renderer.
+        "MOZ_WEBRENDER": "1",
+    }
+
+
+def is_gpu(renderer):
+    return classify_renderer(renderer) or (mode == "lavapipe-apps" and "zink" in renderer)
+
+
 
 renderer = "software (selected)"
 accelerated = False
 if mode != "software":
-    renderer = probe({**env, **gpu_env})
-    accelerated = classify_renderer(renderer)
+    renderer = probe({**env, **gpu_env}, platform)
+    accelerated = is_gpu(renderer)
     if accelerated:
         # The second program gets GPU memory at addresses that the first one has used.
-        second = probe({**env, **gpu_env})
-        if not classify_renderer(second):
+        second = probe({**env, **gpu_env}, platform)
+        if not is_gpu(second):
             renderer, accelerated = f"the second GPU program failed: {second}", False
-    elif mode == "gfxstream":
+    elif gpu_env:
         explain({**env, **gpu_env})
     if accelerated and os.path.exists(GPU_TRIED) and not os.path.exists(DESKTOP_OK):
         renderer = f"software (the desktop did not start on {renderer})"
         accelerated = False
 if accelerated:
     env.update(gpu_env)
+    env["GLASSVM_GPU_MODE"] = mode
 else:
     env.update({"LIBGL_ALWAYS_SOFTWARE": "1"})
 
@@ -129,11 +153,11 @@ env.update({
     "WLR_BACKENDS": "headless,libinput",
     "WLR_LIBINPUT_NO_DEVICES": "1",
     "WLR_HEADLESS_OUTPUTS": "1",
-    "WLR_RENDERER": "gles2" if accelerated else "pixman",
+    "WLR_RENDERER": "gles2" if accelerated and not apps_only else "pixman",
     "XKB_DEFAULT_LAYOUT": layout,
     "MOZ_ENABLE_WAYLAND": "1",
 })
-if accelerated:
+if accelerated and not apps_only:
     env["WLR_RENDER_DRM_DEVICE"] = "/dev/dri/renderD128"
 command = ["labwc", "-C", "/etc/glassvm/labwc", "-s", "/usr/local/bin/glassvm-autostart"]
 if not accelerated or os.path.exists(DESKTOP_OK):

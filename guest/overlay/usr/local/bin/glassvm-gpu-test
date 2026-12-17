@@ -1,0 +1,12 @@
+#!/bin/sh
+# Draws spinning gears for a few seconds on the first start with a GPU mode. This shows whether the
+# mode survives real rendering, and the log gets the frame rate.
+done="$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE"
+[ -e "$done" ] && exit
+eglinfo -B -p wayland | grep -i 'renderer string' | sort -u
+echo "glassvm: GPU test starts"
+seconds=$(sed -n 's/.*glassvm.gputest=\([0-9]*\).*/\1/p' /proc/cmdline)
+timeout "${seconds:-7}" stdbuf -oL es2gears_wayland
+echo "glassvm: GPU test survived"
+mkdir -p "$(dirname "$done")"
+touch "$done"

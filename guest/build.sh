@@ -8,6 +8,7 @@ trap 'umount -q "$root/proc" || true; rm -rf --one-file-system "$root"' EXIT
 mkdir -p "$out"
 
 make -C present clean glassvm-present
+make -C vulkan-layer clean libglassvm_gpu_apps.so
 
 mmdebstrap --arch=arm64 --variant=apt \
   --include="$(grep -v '^#' packages.txt | paste -sd,)" \
@@ -16,6 +17,7 @@ mmdebstrap --arch=arm64 --variant=apt \
 
 cp -r --no-preserve=ownership overlay/. "$root/"
 install -Dm644 agent/glassvm_agent.py "$root/usr/local/lib/glassvm/glassvm_agent.py"
+install -m644 vulkan-layer/libglassvm_gpu_apps.so "$root/usr/local/lib/glassvm/"
 install -m755 present/glassvm-present "$root/usr/local/bin/glassvm-present"
 chmod 755 "$root"/usr/local/bin/glassvm-*
 chmod 440 "$root/etc/sudoers.d/glass"

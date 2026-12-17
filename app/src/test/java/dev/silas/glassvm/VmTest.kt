@@ -44,16 +44,16 @@ class FallbackTest {
     fun `modes that failed before are skipped, but software never is`() {
         val broken = all.map { it.name }.toSet()
         assertEquals(listOf(GpuBackend.SOFTWARE, GpuBackend.MINIMAL), Fallback.candidates(GraphicsChoice.AUTO, broken))
-        assertEquals(7, Fallback.candidates(GraphicsChoice.GFXSTREAM_ONLY, broken).size)
+        assertEquals(3, Fallback.candidates(GraphicsChoice.GFXSTREAM_ONLY, broken).size)
     }
 
     @Test
     fun `a working mode stays, an early crash moves on, a late crash only marks it`() {
-        val gpu = GpuBackend.GFXSTREAM_UDMABUF_FIXED
+        val gpu = GpuBackend.GFXSTREAM_APPS
         val good = Outcome(answered = true, accelerated = true, clean = true, secondsUp = 5)
         assertFalse(Fallback.isBroken(gpu, good))
         assertNull(Fallback.next(all, gpu, good))
-        assertEquals(GpuBackend.GFXSTREAM_SYSTEM_FIXED, Fallback.next(all, gpu, good.copy(clean = false)))
+        assertEquals(GpuBackend.GFXSTREAM_APPS_SYSTEM, Fallback.next(all, gpu, good.copy(clean = false)))
         val late = good.copy(clean = false, secondsUp = 600)
         assertTrue(Fallback.isBroken(gpu, late))
         assertNull(Fallback.next(all, gpu, late))

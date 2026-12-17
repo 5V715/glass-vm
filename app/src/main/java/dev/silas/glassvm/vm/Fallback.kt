@@ -8,7 +8,7 @@ enum class GraphicsChoice(val label: String, val detail: String, val backends: L
     VIRGL_ONLY("VirGL", "OpenGL on the phone's GPU. Not on Pixel 9a", listOf(GpuBackend.VIRGL)),
     GFXSTREAM_ONLY(
         "gfxstream", "Vulkan on the phone's GPU. Tries every mode, each time",
-        GpuBackend.entries.filter { it.param == "gfxstream" },
+        GpuBackend.entries.filter { it.crosvmName == "gfxstream" },
     ),
     SOFTWARE_ONLY("Software", "Works without the GPU, but is slow", listOf(GpuBackend.SOFTWARE, GpuBackend.MINIMAL)),
 }

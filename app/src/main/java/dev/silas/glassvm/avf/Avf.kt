@@ -46,15 +46,13 @@ enum class GpuBackend(
     internal val features: String? = null,
 ) {
     VIRGL("virgl", "VirGL", "virglrenderer", listOf("virgl2")),
-    GFXSTREAM_UDMABUF_FIXED("gfxstream", "gfxstream 1 (udmabuf, fixed)", "$COHERENT;$UDMABUF$FIXED_MAPPING"),
-    GFXSTREAM_SYSTEM_FIXED("gfxstream", "gfxstream 2 (system memory, fixed)", "$COHERENT;$SYSTEM_BLOB$FIXED_MAPPING"),
-    GFXSTREAM_HOST_MEMORY("gfxstream", "gfxstream 3 (host memory)", "VulkanAllocateHostMemory:enabled"),
-    GFXSTREAM_UDMABUF_FIXED_PLAIN("gfxstream", "gfxstream 4 (udmabuf, fixed, no emulation)", "$UDMABUF$FIXED_MAPPING"),
-    GFXSTREAM_SYSTEM("gfxstream", "gfxstream 5 (system memory)", "$COHERENT;$SYSTEM_BLOB"),
-    GFXSTREAM_DIRECT("gfxstream", "gfxstream 6 (direct)", COHERENT),
 
-    /** The same settings as Google's Terminal app. */
-    GFXSTREAM_TERMINAL("gfxstream", "gfxstream 7 (as in Terminal)", "$COHERENT;$UDMABUF"),
+    /** Apps render on the GPU, the CPU puts their windows together. Works around the crash of [GFXSTREAM_FULL]. */
+    GFXSTREAM_APPS("gfxstream-apps", "GPU for apps", "$COHERENT;$UDMABUF$FIXED_MAPPING"),
+    GFXSTREAM_APPS_SYSTEM("gfxstream-apps", "GPU for apps (system memory)", "$COHERENT;$SYSTEM_BLOB$FIXED_MAPPING"),
+
+    /** The desktop itself uses the GPU too. Crashes Android's gfxstream on a Pixel 9a. */
+    GFXSTREAM_FULL("gfxstream", "GPU for everything", "$COHERENT;$UDMABUF$FIXED_MAPPING"),
     SOFTWARE("software", "software", "2d", emptyList()),
     MINIMAL("software", "software without network", null, emptyList()),
     ;
