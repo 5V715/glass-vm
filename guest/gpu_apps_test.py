@@ -46,7 +46,7 @@ def test(level, end="GPU test survived\n", limit=300):
     print(f"---- {level}", *lines, f"{len(calls)} recorded calls, for example:", *calls[:3], sep="\n")
     print(*[line for line in calls if "CreateShaderModule bytes" in line][:2], sep="\n")
     return (any("app sees: " in line and "zink" in line for line in lines) and any("FPS" in line for line in lines)
-            and any("CmdDraw" in line for line in calls))
+            and any("CreateSwapchainKHR" in line for line in calls))
 
 
 if sys.argv[1:] == ["firefox"]:

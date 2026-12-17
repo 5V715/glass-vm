@@ -190,7 +190,7 @@ def test():
     # Rarely Firefox opens a window and then does nothing.
     for attempt in range(3):
         begin = time.time()
-        reference, picture = draw(SOFTWARE, url, done, 120)
+        reference, picture = draw(SOFTWARE, url, done, 60 * 2 ** attempt)
         if reference is not None:
             break
         say(f"no page without the GPU, attempt {attempt + 1}")
