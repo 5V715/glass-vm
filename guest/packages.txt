@@ -20,7 +20,6 @@ libasound2-plugins
 libegl1
 libgles2
 libgl1-mesa-dri
-libgles2
 libpam-systemd
 linux-image-arm64
 locales

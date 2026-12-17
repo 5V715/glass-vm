@@ -187,8 +187,13 @@ def test():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
     say("starts, this takes about a minute")
-    begin = time.time()
-    reference, picture = draw(SOFTWARE, url, done, 240)
+    # Rarely Firefox opens a window and then does nothing.
+    for attempt in range(3):
+        begin = time.time()
+        reference, picture = draw(SOFTWARE, url, done, 120)
+        if reference is not None:
+            break
+        say(f"no page without the GPU, attempt {attempt + 1}")
     if reference is None:
         say("the page did not finish even without the GPU")
         picture.log("software")
