@@ -6,6 +6,7 @@ The phone is the touchpad, mouse and keyboard.
 - **Linux:** Debian 13 (ARM64) with labwc, Firefox, a terminal and a file manager.
 - **Picture:** direct. The VM writes raw pixels into memory it shares with the app, which puts them on
   the glasses. No VNC, no video encoding, no network.
+- **Sound:** what Linux plays comes out of the phone, headphones or glasses, like any other app.
 - **Graphics:** rendered on the phone's GPU (VirGL or gfxstream) where the phone allows it. The app always shows
   which renderer is really in use.
 - **No root.** It needs a few ADB commands once.
@@ -60,7 +61,7 @@ remembers which ones fail. **Settings** can make it try them again.
 
 ## Limits
 
-No sound, no gamepads, no x86 programs, one VM. The app relies on Android internals, so a system update
+No microphone, no gamepads, no x86 programs, one VM. The app relies on Android internals, so a system update
 can break it. Importing a new image deletes everything stored in Linux.
 
 ## Development

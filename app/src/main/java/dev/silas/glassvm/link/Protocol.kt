@@ -7,6 +7,7 @@ import java.nio.ByteBuffer
 /** Wire format shared with guest/agent/glassvm_agent.py. */
 object Protocol {
     const val CONTROL_PORT = 7000L
+    const val AUDIO_PORT = 7001L
     const val MAX_MESSAGE = 8 * 1024 * 1024
 
     const val INPUT = 1
@@ -16,6 +17,9 @@ object Protocol {
     const val STOP = 5
     const val HELLO = 16
     const val ERROR = 17
+
+    /** 16-bit stereo at 48 kHz, little endian. Empty when Linux goes silent. */
+    const val AUDIO = 18
 
     class Message(val type: Int, val payload: ByteArray)
 

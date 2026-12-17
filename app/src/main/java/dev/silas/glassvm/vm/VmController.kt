@@ -8,6 +8,7 @@ import dev.silas.glassvm.avf.GpuBackend
 import dev.silas.glassvm.avf.RunningVm
 import dev.silas.glassvm.avf.VmSpec
 import dev.silas.glassvm.display.SharedFramebuffer
+import dev.silas.glassvm.link.AudioLink
 import dev.silas.glassvm.link.CancellableInput
 import dev.silas.glassvm.link.ControlLink
 import dev.silas.glassvm.link.GuestInfo
@@ -139,6 +140,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             ::log,
         )
         var control: ControlLink? = null
+        val audio = AudioLink({ guestInfo.get() != null && !rejected() }, running::connect, ::log)
         val collectors = mutableListOf<CancellableInput>()
         try {
             // Both streams must be drained, or the VM blocks when their pipes are full.
@@ -157,6 +159,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
             }, ::log)
             link = control
             control.start()
+            audio.start()
             while (running.isRunning && !stopRequested && !rejected()) Thread.sleep(POLL_MS)
             if (stopRequested || rejected()) {
                 // Cutting the power can damage the file system. So a guest that is still booting or
@@ -178,6 +181,7 @@ class VmController(private val avf: Avf, private val image: GuestImage, private 
         } finally {
             link = null
             control?.close()
+            audio.close()
             running.kill()
             collectors.forEach { it.cancel() }
         }

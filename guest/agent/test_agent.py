@@ -1,7 +1,9 @@
 import json
+import os
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -89,6 +91,31 @@ class ControlTest(unittest.TestCase):
         thread.join(5)
         self.assertEqual([(1, 29, 1), (2, 0, -5), (1, 29, 0)], device.events)
         self.assertEqual((["ä€"], [1]), (typed, off))
+
+    def test_sound_is_sent_until_it_is_silent_for_long(self):
+        chunk, tone = agent.AUDIO_CHUNK, b"\x01\x02" * (agent.AUDIO_CHUNK // 2)
+        quiet = agent.SILENT_CHUNKS
+        pcm = bytes(chunk) * 3 + tone + bytes(chunk) * (quiet + 5) + tone
+        path = self.file(pcm)
+        recorder = lambda: subprocess.Popen(["cat", path], stdout=subprocess.PIPE)
+        ours, theirs = socket.socketpair()
+        thread = threading.Thread(target=agent.run_client, args=(theirs, lambda s: agent.stream_audio(s, recorder)))
+        thread.start()
+        received = []
+        with ours, self.assertRaises(ConnectionError):
+            while True:
+                received.append(agent.read_msg(ours))
+        thread.join(5)
+        self.assertEqual({agent.AUDIO}, {kind for kind, _ in received})
+        payloads = [payload for _, payload in received]
+        self.assertEqual([b"", tone] + [bytes(chunk)] * (quiet - 1) + [b"", tone], payloads)
+
+    def file(self, content):
+        file = tempfile.NamedTemporaryFile(delete=False)
+        self.addCleanup(os.unlink, file.name)
+        with file:
+            file.write(content)
+        return file.name
 
     def test_renderer_classification(self):
         for name in ("virgl (Mali-G715)", "zink Vulkan 1.3(Virtio-GPU GFXStream (Mali-G715))"):

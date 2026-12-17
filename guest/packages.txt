@@ -15,6 +15,7 @@ iputils-ping
 kmod
 labwc
 less
+libasound2-plugins
 libegl1
 libgl1-mesa-dri
 libgles2
@@ -28,6 +29,8 @@ nano
 passwd
 pciutils
 procps
+pulseaudio
+pulseaudio-utils
 python3
 python3-evdev
 seatd

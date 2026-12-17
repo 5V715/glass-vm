@@ -81,7 +81,8 @@ qemu = subprocess.Popen([
     "-drive", f"file={OUT / 'rootfs.img'},if=virtio,format=raw,snapshot=on",
     "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M drm_kms_helper.fbdev_emulation=0 glassvm.gpu=software glassvm.xkb=de "
                f"glassvm.listen=tcp glassvm.fb={RAM_BASE + OFFSET:#x} glassvm.fbsize={REGION:#x}",
-    "-netdev", f"user,id=n,hostfwd=tcp:127.0.0.1:{agent.CONTROL_PORT}-:{agent.CONTROL_PORT}",
+    "-netdev", f"user,id=n,hostfwd=tcp:127.0.0.1:{agent.CONTROL_PORT}-:{agent.CONTROL_PORT}"
+               f",hostfwd=tcp:127.0.0.1:{agent.AUDIO_PORT}-:{agent.AUDIO_PORT}",
     "-device", "virtio-net-pci,netdev=n",
     "-device", "virtio-gpu-pci",  # software mode on the phone also has a plain 2D device
 ], stdin=subprocess.DEVNULL, stdout=open(OUT / "console.log", "wb"), stderr=subprocess.STDOUT)
@@ -174,6 +175,25 @@ try:
     screen.settle()
     share = changed_share(terminal, screen.picture("4-typed.png", size))
     assert share > 0.0002, "typed text did not appear"
+
+    # A program plays a 440 Hz square wave. The same tone has to arrive here.
+    sound = socket.create_connection(("127.0.0.1", agent.AUDIO_PORT), timeout=60)
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    tone = "import sys;h=b'\\0\\x20'*2;l=b'\\0\\xe0'*2;sys.stdout.buffer.write((h*55+l*54)*440*20)"
+    agent.write_msg(control, agent.TEXT, f'python3 -c "{tone}" | pacat --raw --rate=48000'.encode())
+    time.sleep(8)
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    pcm = b""
+    while len(pcm) < 48000 * 4 * 3:
+        kind, payload = agent.read_msg(sound)
+        assert kind == agent.AUDIO
+        pcm += payload
+    sound.close()
+    left = np.frombuffer(pcm, "<i2")[::2][48000:].astype(float)
+    spectrum = np.abs(np.fft.rfft(left * np.hanning(len(left))))
+    pitch = spectrum.argmax() * 48000 / len(left)
+    print(f"sound: {len(pcm)} bytes, peak {np.abs(left).max():.0f}, {pitch:.1f} Hz")
+    assert abs(pitch - 440.4) < 3 and np.abs(left).max() > 4000, "the sound did not arrive correctly"
 
     agent.write_msg(control, agent.SHUTDOWN)
     qemu.wait(timeout=240)

@@ -1,0 +1,5 @@
+# One virtual speaker. The agent records what it plays and sends it to the phone.
+load-module module-native-protocol-unix
+load-module module-null-sink sink_name=phone rate=48000 channels=2 format=s16le sink_properties=device.description=Phone
+set-default-sink phone
+set-default-source phone.monitor

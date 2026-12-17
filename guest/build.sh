@@ -32,6 +32,8 @@ chroot "$root" passwd --lock root
 chroot "$root" visudo --check
 chroot "$root" systemctl enable glassvm-desktop seatd systemd-networkd systemd-resolved systemd-timesyncd
 chroot "$root" systemctl mask systemd-networkd-wait-online
+# The desktop session starts it with our configuration.
+chroot "$root" systemctl --global mask pulseaudio.service pulseaudio.socket
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
 
 # depmod prefers the updates directory over the driver that came with the kernel.

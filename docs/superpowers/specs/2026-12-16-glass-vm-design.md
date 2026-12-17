@@ -56,6 +56,10 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
 - **Control messages:** `u8 type, u32 BE length, payload`. Phone to guest: 1 INPUT (n x `u16 type,
   u16 code, i32 value`), 2 TEXT (UTF-8), 3 SHUTDOWN, 4 START (`u16 width, u16 height, u16 fps`), 5 STOP.
   Guest to phone: 16 HELLO (JSON), 17 ERROR (UTF-8). Maximum length 8 MiB.
+- **Sound:** PulseAudio with one virtual speaker. The agent records it (48 kHz, 16-bit stereo) and sends
+  18 AUDIO messages over vsock 7001. An empty one means silence. The app plays them with an AudioTrack.
+  AVF's own sound device was not used: it needs a second crosvm process, and if that fails the VM
+  does not start.
 - **Graphics:** Auto goes through VirGL, three gfxstream modes and software until one works. A GPU mode
   counts only if Linux reports the GPU as its renderer and the VM survives. Failures are remembered per
   Android build and app version. Found on a Pixel 9a with Android 17 (December 2026):

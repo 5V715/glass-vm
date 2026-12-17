@@ -12,12 +12,12 @@ import subprocess
 import sys
 import threading
 
-CONTROL_PORT = 7000
+CONTROL_PORT, AUDIO_PORT = 7000, 7001
 MAX_MESSAGE = 8 * 1024 * 1024
 HOST_CID = 2
 
 INPUT, TEXT, SHUTDOWN, START, STOP = 1, 2, 3, 4, 5
-HELLO, ERROR = 16, 17
+HELLO, ERROR, AUDIO = 16, 17, 18
 
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 BTN_MOUSE_FIRST, BTN_MOUSE_LAST = 0x110, 0x117
@@ -215,6 +215,40 @@ class ControlSession:
         self.device.emit(events)
 
 
+# ---------------------------------------------------------------- sound
+
+AUDIO_CHUNK = 48000 // 50 * 4  # 20 ms of 16-bit stereo
+SILENT_CHUNKS = 100  # after 2 s of silence nothing is sent, so the phone's audio hardware can sleep
+
+
+def start_recorder():
+    return subprocess.Popen(
+        ["parec", "--device=phone.monitor", "--raw", "--format=s16le", "--rate=48000", "--channels=2",
+         "--latency-msec=20", "--client-name=Glass VM"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+
+
+def stream_audio(sock, start_recorder=start_recorder):
+    """Sends everything Linux plays until the phone disconnects."""
+    recorder = start_recorder()
+    try:
+        silence = bytes(AUDIO_CHUNK)
+        silent = SILENT_CHUNKS - 1  # quiet from the start
+        while True:
+            chunk = recorder.stdout.read(AUDIO_CHUNK)
+            if len(chunk) < AUDIO_CHUNK:
+                raise ConnectionError("the sound recorder ended")
+            silent = silent + 1 if chunk == silence else 0
+            if silent < SILENT_CHUNKS:
+                write_msg(sock, AUDIO, chunk)
+            elif silent % SILENT_CHUNKS == 0:
+                write_msg(sock, AUDIO)  # repeated, to notice when the phone is gone
+    finally:
+        recorder.kill()
+        recorder.stdout.close()
+        recorder.wait()
+
+
 # ---------------------------------------------------------------- GPU report
 
 
@@ -278,6 +312,8 @@ def main():
     info = {"version": 1, **load_info()}
     log(f"ready, renderer: {info.get('renderer')}")
     server = listen(CONTROL_PORT, tcp)
+    audio = listen(AUDIO_PORT, tcp)
+    threading.Thread(target=accept_loop, args=(audio, stream_audio, tcp), daemon=True).start()
     open(DESKTOP_OK, "w").close()
     accept_loop(server,
                 lambda sock: ControlSession(device, display, info=info).serve(sock), tcp)

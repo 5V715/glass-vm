@@ -2,6 +2,10 @@
 # Runs inside the desktop session.
 # An image, because software rendering fades a plain colour towards the screen's edges.
 swaybg -m tile -i /usr/local/share/glassvm/wallpaper.png &
+while true; do
+    pulseaudio -n -F /etc/glassvm/pulse.pa --daemonize=no --use-pid-file=no --exit-idle-time=-1 --realtime=no --high-priority=no
+    sleep 1
+done &
 waybar &
 [ -n "$GLASSVM_GPU_MODE" ] && glassvm-gpu-test &
 while true; do
