@@ -865,11 +865,12 @@ int main(int argc, char **argv) {
     test_blend();
     test_textures();
     test_uploads();
-    test_copies();
     test_targets();
     test_integer_target();
     test_like_firefox();
     test_window();
+    /* Last: on the test machine something in it hung once with OpenGL ES. */
+    test_copies();
     printf("glassvm: gltest %s: finished, %d wrong\n", desktop_gl ? "gl" : "gles", failed);
     return failed != 0;
 }
