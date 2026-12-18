@@ -41,7 +41,8 @@ def test(level, end="GPU test survived\n", limit=300):
         (OUT / f"way-{name}.png").write_bytes(base64.b64decode("".join(piece for _, piece in pieces) + "==="))
     if "Firefox" in end:
         print(*[line for line in lines if "Firefox" in line or "gltest" in line], sep="\n")
-        return bool(re.search(r"test: gpu: 0\.\d+% wrong\s", text)) and "chosen: gpu" in text and "gltest gles: finished, 0" in text and "gltest gl: finished, 0" in text
+        return bool(re.search(r"test: gpu: 0\.\d+% wrong\s", text)) and "chosen: gpu" in text and "WRONG" not in text \
+            and all(f"gltest {api}: window with partial redraws: ok" in text for api in ("gles", "gl"))
     calls = [line for line in text.splitlines() if "] vk " in line]
     print(f"---- {level}", *lines, f"{len(calls)} recorded calls, for example:", *calls[:3], sep="\n")
     print(*[line for line in calls if "CreateShaderModule bytes" in line][:2], sep="\n")
