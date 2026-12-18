@@ -12,6 +12,7 @@
  * - GLASSVM_VK_LEVEL=safe reports Vulkan 1.1. Mesa then uses the older shader format (SPIR-V 1.3) and
  *   the older draw calls. It also hides geometry shaders, which crash the compiler of some Mali GPUs.
  * - GLASSVM_VK_EXTENSIONS lists the only extensions that may be used, separated by spaces.
+ * GLASSVM_VK_NARROW_TARGETS=1 and GLASSVM_VK_LIKE=mali are for tests, see below.
  *
  * It also gives OpenGL instancing where the GPU lacks an extension for it, see divisor.c.
  *
@@ -45,6 +46,10 @@ struct instance {
     PFN_vkGetPhysicalDeviceMemoryProperties2 memory2;
     PFN_vkGetPhysicalDeviceFeatures features;
     PFN_vkGetPhysicalDeviceFeatures2 features2;
+    PFN_vkGetPhysicalDeviceFormatProperties formats;
+    PFN_vkGetPhysicalDeviceFormatProperties2 formats2;
+    PFN_vkGetPhysicalDeviceImageFormatProperties image_formats;
+    PFN_vkGetPhysicalDeviceImageFormatProperties2 image_formats2;
 };
 
 static struct instance instances[MAX_INSTANCES];
@@ -107,12 +112,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_instance(const VkInstanceCreateInfo
         .memory2 = NEXT(vkGetPhysicalDeviceMemoryProperties2),
         .features = NEXT(vkGetPhysicalDeviceFeatures),
         .features2 = NEXT(vkGetPhysicalDeviceFeatures2),
+        .formats = NEXT(vkGetPhysicalDeviceFormatProperties),
+        .formats2 = NEXT(vkGetPhysicalDeviceFormatProperties2),
+        .image_formats = NEXT(vkGetPhysicalDeviceImageFormatProperties),
+        .image_formats2 = NEXT(vkGetPhysicalDeviceImageFormatProperties2),
     };
     if (!new.properties2)
         new.properties2 = (PFN_vkGetPhysicalDeviceProperties2)get_proc(*out, "vkGetPhysicalDeviceProperties2KHR");
 
     if (!new.memory2)
         new.memory2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)get_proc(*out, "vkGetPhysicalDeviceMemoryProperties2KHR");
+    if (!new.formats2)
+        new.formats2 = (PFN_vkGetPhysicalDeviceFormatProperties2)get_proc(*out, "vkGetPhysicalDeviceFormatProperties2KHR");
+    if (!new.image_formats2)
+        new.image_formats2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2)get_proc(*out, "vkGetPhysicalDeviceImageFormatProperties2KHR");
     if (!new.features2)
         new.features2 = (PFN_vkGetPhysicalDeviceFeatures2)get_proc(*out, "vkGetPhysicalDeviceFeatures2KHR");
 
@@ -240,6 +253,50 @@ static VKAPI_ATTR void VKAPI_CALL get_features2(VkPhysicalDevice device, VkPhysi
     out->pNext = divisor;
 }
 
+/* GLASSVM_VK_NARROW_TARGETS=1: no drawing into textures with 128 bits per pixel. A test for Firefox,
+ * whose data in such textures seems to get lost on the phone. Mesa and Firefox then upload it instead. */
+static bool is_wide(VkFormat format) {
+    const char *value = getenv("GLASSVM_VK_NARROW_TARGETS");
+    return value && *value == '1' &&
+           (format == VK_FORMAT_R32G32B32A32_SFLOAT || format == VK_FORMAT_R32G32B32A32_SINT || format == VK_FORMAT_R32G32B32A32_UINT);
+}
+
+#define TARGET_BITS (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)
+
+static void narrow(VkFormat format, VkFormatProperties *out) {
+    if (!is_wide(format)) return;
+    out->linearTilingFeatures &= ~TARGET_BITS;
+    out->optimalTilingFeatures &= ~TARGET_BITS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL get_formats(VkPhysicalDevice device, VkFormat format, VkFormatProperties *out) {
+    find(device).formats(device, format, out);
+    narrow(format, out);
+}
+
+static VKAPI_ATTR void VKAPI_CALL get_formats2(VkPhysicalDevice device, VkFormat format, VkFormatProperties2 *out) {
+    find(device).formats2(device, format, out);
+    narrow(format, &out->formatProperties);
+    for (VkBaseOutStructure *next = out->pNext; next && is_wide(format); next = next->pNext)
+        if (next->sType == VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
+            VkFormatProperties3 *more = (VkFormatProperties3 *)next;
+            more->linearTilingFeatures &= ~(VkFormatFeatureFlags2)TARGET_BITS;
+            more->optimalTilingFeatures &= ~(VkFormatFeatureFlags2)TARGET_BITS;
+        }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL get_image_formats(VkPhysicalDevice device, VkFormat format, VkImageType type, VkImageTiling tiling,
+                                                        VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *out) {
+    if (is_wide(format) && usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    return find(device).image_formats(device, format, type, tiling, usage, flags, out);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL get_image_formats2(VkPhysicalDevice device, const VkPhysicalDeviceImageFormatInfo2 *info,
+                                                         VkImageFormatProperties2 *out) {
+    if (is_wide(info->format) && info->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    return find(device).image_formats2(device, info, out);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
                                                     const VkAllocationCallbacks *allocator, VkDevice *out) {
     VkLayerDeviceCreateInfo *link = (VkLayerDeviceCreateInfo *)info->pNext;
@@ -330,6 +387,12 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL get_instance_proc(VkInstance han
         {"vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)get_features2},
         {"vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)get_features2},
         {"vkEnumerateDeviceExtensionProperties", (PFN_vkVoidFunction)get_extensions},
+        {"vkGetPhysicalDeviceFormatProperties", (PFN_vkVoidFunction)get_formats},
+        {"vkGetPhysicalDeviceFormatProperties2", (PFN_vkVoidFunction)get_formats2},
+        {"vkGetPhysicalDeviceFormatProperties2KHR", (PFN_vkVoidFunction)get_formats2},
+        {"vkGetPhysicalDeviceImageFormatProperties", (PFN_vkVoidFunction)get_image_formats},
+        {"vkGetPhysicalDeviceImageFormatProperties2", (PFN_vkVoidFunction)get_image_formats2},
+        {"vkGetPhysicalDeviceImageFormatProperties2KHR", (PFN_vkVoidFunction)get_image_formats2},
     };
     for (size_t i = 0; i < sizeof(own) / sizeof(*own); i++)
         if (!strcmp(name, own[i].name)) return own[i].function;

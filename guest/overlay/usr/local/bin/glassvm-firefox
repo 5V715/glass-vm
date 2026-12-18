@@ -46,6 +46,9 @@ WAYS = {
     "gpu": ({}, {}),
     "gles": ({"gfx.egl.prefer-gles": True}, {}),
     "no-pbo": ({"gfx.webrender.pbo-uploads": False}, {}),
+    # No drawing into textures with 128 bits per pixel. Desktop OpenGL needs that, OpenGL ES does not.
+    "narrow": ({"gfx.egl.prefer-gles": True}, {"GLASSVM_VK_NARROW_TARGETS": "1"}),
+    "narrow-no-pbo": ({"gfx.egl.prefer-gles": True, "gfx.webrender.pbo-uploads": False}, {"GLASSVM_VK_NARROW_TARGETS": "1"}),
     "full-redraw": (FULL_REDRAW, {}),
     "plain-shaders": ({"gfx.webrender.use-optimized-shaders": False}, {}),
     "clean-all": ({}, {"GLASSVM_VK_CLEAN": "all"}),

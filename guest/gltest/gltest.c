@@ -389,6 +389,96 @@ static void test_textures(void) {
     check("gray texture", gradient);
 }
 
+
+/* ---------------------------------------------------------------- uploads like Firefox */
+
+/* Writes data into a buffer and copies it from there into a texture, which Mesa does by drawing. */
+static void upload_through_buffer(GLenum format, GLenum type, int x, int y, int w, int h, const void *data, size_t size) {
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, size + 4096, NULL, GL_STREAM_DRAW);
+    void *memory = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 4096, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+    if (memory) memcpy(memory, data, size);
+    glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, format, type, (void *)4096);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glDeleteBuffers(1, &buffer);
+}
+
+#define ROW_FETCH(type, scale) COLOR "uniform " type " t;void main(){ivec2 i=ivec2(gl_FragCoord.xy);" \
+    "c=vec4(texelFetch(t,ivec2(i.x+64*(i.y%16),i.y/16+3),0))" scale ";}"
+
+/* Firefox keeps the data of what it draws in float and integer textures 1024 wide, and sends a few
+ * rows every frame. Letters go into a large gray texture. */
+static void test_uploads(void) {
+    static float float_rows[4][1024][4];
+    static int int_rows[4][1024][4];
+    for (int i = 0; i < 4 * 1024; i++) {
+        int y = i / 1024 * 16 + i % 1024 / 64, x = i % 64, want[4];
+        gradient(x, y, want);
+        for (int k = 0; k < 4; k++) float_rows[i / 1024][i % 1024][k] = want[k] / 255.f, int_rows[i / 1024][i % 1024][k] = want[k];
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        const char *how = pass ? "through a buffer" : "directly";
+        char name[80];
+        begin();
+        texture(GL_TEXTURE_2D, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, 1024, 8);
+        if (pass) upload_through_buffer(GL_RGBA, GL_FLOAT, 0, 3, 1024, 4, float_rows, sizeof(float_rows));
+        else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 3, 1024, 4, GL_RGBA, GL_FLOAT, float_rows);
+        program(QUAD, ROW_FETCH("sampler2D", ""));
+        draw_quad();
+        snprintf(name, sizeof(name), "float rows %s", how);
+        check(name, gradient);
+
+        begin();
+        texture(GL_TEXTURE_2D, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32I, 1024, 8);
+        if (pass) upload_through_buffer(GL_RGBA_INTEGER, GL_INT, 0, 3, 1024, 4, int_rows, sizeof(int_rows));
+        else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 3, 1024, 4, GL_RGBA_INTEGER, GL_INT, int_rows);
+        program(QUAD, ROW_FETCH("isampler2D", "/255."));
+        draw_quad();
+        snprintf(name, sizeof(name), "integer rows %s", how);
+        check(name, gradient);
+
+        /* Rows change between draws, like from frame to frame. */
+        begin();
+        texture(GL_TEXTURE_2D, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, 1024, 8);
+        program(QUAD, ROW_FETCH("sampler2D", ""));
+        glEnable(GL_SCISSOR_TEST);
+        for (int row = 0; row < 4; row++) {
+            static float wrong_rows[4][1024][4];
+            if (pass) upload_through_buffer(GL_RGBA, GL_FLOAT, 0, 3, 1024, 4, wrong_rows, sizeof(wrong_rows));
+            else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 3, 1024, 4, GL_RGBA, GL_FLOAT, wrong_rows);
+            if (pass) upload_through_buffer(GL_RGBA, GL_FLOAT, 0, 3 + row, 1024, 1, float_rows[row], sizeof(float_rows[row]));
+            else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 3 + row, 1024, 1, GL_RGBA, GL_FLOAT, float_rows[row]);
+            glScissor(0, row * 16, N, 16);
+            draw_quad();
+        }
+        glDisable(GL_SCISSOR_TEST);
+        snprintf(name, sizeof(name), "float rows changing between draws, %s", how);
+        check(name, gradient);
+
+        begin();
+        texture(GL_TEXTURE_2D, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, 2048, 2048);
+        unsigned char gray[N][N];
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++) gray[y][x] = bytes[y][x][0];
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        if (pass) upload_through_buffer(GL_RED, GL_UNSIGNED_BYTE, 700, 900, N, N, gray, sizeof(gray));
+        else glTexSubImage2D(GL_TEXTURE_2D, 0, 700, 900, N, N, GL_RED, GL_UNSIGNED_BYTE, gray);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        program(QUAD, COLOR "uniform sampler2D t;void main(){ivec2 i=ivec2(gl_FragCoord.xy);"
+                      "c=vec4(texelFetch(t,i+ivec2(700,900),0).r,float(i.y)*4./255.,float(i.x^i.y)*4./255.,1.);}");
+        draw_quad();
+        snprintf(name, sizeof(name), "letters %s, gray 2048x2048", how);
+        check(name, gradient);
+    }
+}
+
 /* ---------------------------------------------------------------- targets */
 
 static void test_targets(void) {
@@ -398,7 +488,7 @@ static void test_targets(void) {
         int width, height;
     } kinds[] = {
         {"RGBA 1024x512", GL_RGBA8, 1024, 512}, {"RGBA 2048x2048", GL_RGBA8, 2048, 2048}, {"gray 1024x1024", GL_R8, 1024, 1024},
-        {"half floats 256x256", GL_RGBA16F, 256, 256},
+        {"half floats 256x256", GL_RGBA16F, 256, 256}, {"floats 1024x256", GL_RGBA32F, 1024, 256},
     };
     for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++) {
         char name[80];
@@ -429,6 +519,21 @@ static void test_targets(void) {
         snprintf(name, sizeof(name), "copy from a texture, %s", kinds[i].name);
         check(name, gradient);
     }
+}
+
+/* Firefox writes its float data with draws when it changes much at once. Integers are written likewise. */
+static void test_integer_target(void) {
+    begin();
+    GLuint image = texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32I, 1024, 256);
+    attach(image);
+    glViewport(0, 0, N, N);
+    program(QUAD, "out ivec4 c;in vec2 uv;void main(){ivec2 i=ivec2(gl_FragCoord.xy);c=ivec4(i.x*4,i.y*4,(i.x^i.y)*4,255);}");
+    draw_quad();
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    program(QUAD, COLOR "uniform isampler2D t;void main(){c=vec4(texelFetch(t,ivec2(gl_FragCoord.xy),0))/255.;}");
+    draw_quad();
+    check("draw into a texture, integers 1024x256", gradient);
 }
 
 /* Draws the way Firefox does: instances with integers, everything else in textures. */
@@ -647,7 +752,9 @@ int main(int argc, char **argv) {
     test_draw();
     test_blend();
     test_textures();
+    test_uploads();
     test_targets();
+    test_integer_target();
     test_like_firefox();
     test_window();
     printf("glassvm: gltest %s: finished, %d wrong\n", desktop_gl ? "gl" : "gles", failed);
