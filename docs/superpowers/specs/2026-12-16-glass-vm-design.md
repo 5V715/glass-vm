@@ -93,7 +93,8 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     The phone offers desktop OpenGL 3.2 only, without dual-source blending; the tests now do too.
     Without PBO uploads more appears, but gradients and letters are wrong. Suspected: drawing into
     textures with 128-bit pixels. Not the cause: the phone reads zeros from texel buffers with 128-bit
-    integers, which Mesa uses to upload integer textures from a buffer. The layer hides that ability.
+    integers, which Mesa uses to upload integer textures from a buffer. Hiding that ability broke
+    Firefox entirely, and Firefox's own setting "no-pbo" avoids the path, so the layer leaves it.
     Gradients and letters are still wrong without that path; small uploads at many places are tested.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.

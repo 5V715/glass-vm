@@ -14,8 +14,6 @@ timeout "${seconds:-7}" stdbuf -oL es2gears_wayland
 echo "glassvm: GPU test survived"
 # Draws with single features and compares the pixels with the right ones.
 for api in gles gl; do timeout 60 glassvm-gltest $api 2>&1 | grep gltest; done
-# Once more with what the layer hides for Mesa, to see that it is still broken.
-GLASSVM_VK_INTEGER_TEXEL_BUFFERS=1 timeout 60 glassvm-gltest gles 2>&1 | grep 'WRONG\|finished' | sed 's/gltest gles/gltest with integer texel buffers/'
 echo "glassvm: checks finished"
 glassvm-firefox --test
 mkdir -p "$(dirname "$done")"

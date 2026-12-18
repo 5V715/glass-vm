@@ -263,19 +263,7 @@ static bool is_wide(VkFormat format) {
 
 #define TARGET_BITS (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)
 
-/* On the Pixel 9a, shaders read only zeros from texel buffers with 128-bit integers. Mesa uploads
- * integer textures through such buffers, so Firefox lost half of its data. Without the ability Mesa
- * copies the data instead. GLASSVM_VK_INTEGER_TEXEL_BUFFERS=1 keeps it, for tests. */
-static bool hides_texel_buffer(VkFormat format) {
-    const char *value = getenv("GLASSVM_VK_INTEGER_TEXEL_BUFFERS");
-    return is_apps_mode() && !(value && *value == '1') &&
-           (format == VK_FORMAT_R32G32B32A32_SINT || format == VK_FORMAT_R32G32B32A32_UINT);
-}
-
-#define TEXEL_BUFFER_BITS (VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)
-
 static void narrow(VkFormat format, VkFormatProperties *out) {
-    if (hides_texel_buffer(format)) out->bufferFeatures &= ~TEXEL_BUFFER_BITS;
     if (!is_wide(format)) return;
     out->linearTilingFeatures &= ~TARGET_BITS;
     out->optimalTilingFeatures &= ~TARGET_BITS;
@@ -292,7 +280,6 @@ static VKAPI_ATTR void VKAPI_CALL get_formats2(VkPhysicalDevice device, VkFormat
     for (VkBaseOutStructure *next = out->pNext; next; next = next->pNext)
         if (next->sType == VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
             VkFormatProperties3 *more = (VkFormatProperties3 *)next;
-            if (hides_texel_buffer(format)) more->bufferFeatures &= ~(VkFormatFeatureFlags2)TEXEL_BUFFER_BITS;
             if (!is_wide(format)) continue;
             more->linearTilingFeatures &= ~(VkFormatFeatureFlags2)TARGET_BITS;
             more->optimalTilingFeatures &= ~(VkFormatFeatureFlags2)TARGET_BITS;
