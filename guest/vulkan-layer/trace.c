@@ -151,7 +151,13 @@ static PFN_vkCreateShaderModule next_CreateShaderModule;
 static VKAPI_ATTR VkResult VKAPI_CALL my_CreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *info,
                                                             const VkAllocationCallbacks *a, VkShaderModule *out) {
     if (active()) {
-        say("CreateShaderModule bytes=%zu version=%x", info->codeSize, info->pCode[1]);
+        /* Values the GPU may compute in 16 bits, see precision.c. */
+        int relaxed = 0;
+        for (size_t at = 5, words = info->codeSize / 4; at < words && info->pCode[at] >> 16; at += info->pCode[at] >> 16) {
+            uint32_t op = info->pCode[at] & 0xffff, count = info->pCode[at] >> 16;
+            relaxed += (op == 71 && count == 3 && info->pCode[at + 2] == 0) || (op == 72 && count == 4 && info->pCode[at + 3] == 0);
+        }
+        say("CreateShaderModule bytes=%zu version=%x relaxed=%d", info->codeSize, info->pCode[1], relaxed);
         if (atomic_fetch_add(&shaders, 1) < SHADERS_IN_FULL) dump_shader(info->pCode, info->codeSize);
     }
     VkResult result = next_CreateShaderModule(d, info, a, out);

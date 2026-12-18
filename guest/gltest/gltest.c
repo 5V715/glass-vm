@@ -591,6 +591,7 @@ static void test_copies(void) {
     check("gray as transparency", gradient);
 }
 
+
 /* ---------------------------------------------------------------- targets */
 
 static void test_targets(void) {

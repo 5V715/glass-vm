@@ -96,7 +96,9 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     integers, which Mesa uses to upload integer textures from a buffer. Hiding that ability broke
     Firefox entirely, and Firefox's own setting "no-pbo" avoids the path, so the layer leaves it.
     Gradients, letters and rounded corners are still wrong without that path, although direct uploads in
-    small pieces work on the phone. Next suspects: copies between textures and swizzles.
+    small pieces work on the phone. Copies, swizzles and batching are ruled out too, and shader precision
+    (Mesa computes mediump in 16 bits on every GPU, also in the working simulation). Next: Firefox's
+    debug views of its textures and render targets, compared with software rendering.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.

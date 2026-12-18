@@ -50,6 +50,12 @@ WAYS = {
     # Firefox collects small uploads in one texture and copies them to their places.
     "no-batching": ({**NO_PBO, "gfx.webrender.batched-texture-uploads": False}, {}),
     "draw-copies": ({**NO_PBO, "gfx.webrender.draw-calls-for-texture-copy": True}, {}),
+    # No fix: Firefox shows its textures in the picture, so the log shows where its data goes wrong.
+    "show-textures": ({**NO_PBO, "gfx.webrender.debug.texture-cache": True}, {}),
+    "show-targets": ({**NO_PBO, "gfx.webrender.debug.render-targets": True}, {}),
+    # The same views drawn without the GPU, to compare.
+    "show-textures-software": ({"gfx.webrender.software": True, "gfx.webrender.debug.texture-cache": True}, {"MOZ_WEBRENDER": None}),
+    "show-targets-software": ({"gfx.webrender.software": True, "gfx.webrender.debug.render-targets": True}, {"MOZ_WEBRENDER": None}),
     "cautious": ({**FULL_REDRAW, **NO_PBO, "gfx.webrender.batched-texture-uploads": False,
                   "gfx.webrender.use-optimized-shaders": False}, {"GLASSVM_VK_CLEAN": "all", **ZINK_SAFE}),
 }
@@ -224,12 +230,12 @@ def test():
             wrong = picture.wrong(reference)
             say(f"{way}: {wrong:.2%} wrong{'' if finished else ', did not finish'}")
             state["tried"][way] = wrong if finished else 1.0
-            picture.log(way, 400 if way == "gpu" else 240)
+            picture.log(way, 400 if way == "gpu" or way.startswith("show-") else 240)
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             say(f"{way}: {error!r}")
             state["tried"][way] = 1.0
         save(state)
-    good = [way for way in WAYS if isinstance(state["tried"].get(way), float) and state["tried"][way] <= MAX_WRONG]
+    good = [way for way in WAYS if not way.startswith("show-") if isinstance(state["tried"].get(way), float) and state["tried"][way] <= MAX_WRONG]
     if not good:
         say("records how Firefox uses the GPU")
         draw("no-pbo", url, done, limit, GLASSVM_VK_TRACE="firefox-esr", GLASSVM_VK_TRACE_LINES="1500")
