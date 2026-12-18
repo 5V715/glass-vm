@@ -38,13 +38,20 @@ QUIET = {
     "toolkit.startup.max_resumed_crashes": -1,
 }
 FULL_REDRAW = {"gfx.webrender.max-partial-present-rects": 0, "gfx.webrender.allow-partial-present-buffer-age": False}
-# The first way that works is chosen, so the ones that cost least come first.
+ZINK_SAFE = {"ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync", "GALLIUM_THREAD": "0", "mesa_glthread": "false"}
+# The first way that works is chosen, so the ones that cost least come first. Between "gpu" and
+# "cautious" each way changes one thing, so the pictures show which one matters.
 WAYS = {
     SOFTWARE: ({"gfx.webrender.software": True}, {"MOZ_WEBRENDER": None}),
     "gpu": ({}, {}),
+    "gles": ({"gfx.egl.prefer-gles": True}, {}),
+    "no-pbo": ({"gfx.webrender.pbo-uploads": False}, {}),
+    "full-redraw": (FULL_REDRAW, {}),
+    "plain-shaders": ({"gfx.webrender.use-optimized-shaders": False}, {}),
+    "clean-all": ({}, {"GLASSVM_VK_CLEAN": "all"}),
+    "zink-safe": ({}, ZINK_SAFE),
     "cautious": ({**FULL_REDRAW, "gfx.webrender.pbo-uploads": False, "gfx.webrender.use-optimized-shaders": False},
-                 {"GLASSVM_VK_CLEAN": "all", "ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync",
-                  "GALLIUM_THREAD": "0", "mesa_glthread": "false"}),
+                 {"GLASSVM_VK_CLEAN": "all", **ZINK_SAFE}),
 }
 # Gradients, text, rounded corners, transparency and an image. Then small parts change one by one,
 # because Firefox redraws only those.
@@ -115,9 +122,9 @@ class Picture:
                            for x in range(0, row, 9))
         return bad / count
 
-    def log(self, name):
+    def log(self, name, width=400):
         """Prints a small PNG. The log cuts long lines."""
-        step = max(1, self.width // 400)
+        step = max(1, self.width // width)
         rows = b""
         for y in range(0, self.height - step + 1, step):
             row = self.pixels[y * self.width * 3:(y + 1) * self.width * 3]
@@ -186,7 +193,7 @@ def test():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
-    say("starts, this takes about a minute")
+    say("starts, this takes about two minutes")
     # Rarely Firefox opens a window and then does nothing.
     for attempt in range(3):
         begin = time.time()
@@ -210,8 +217,7 @@ def test():
             wrong = picture.wrong(reference)
             say(f"{way}: {wrong:.2%} wrong{'' if finished else ', did not finish'}")
             state["tried"][way] = wrong if finished else 1.0
-            if way == "gpu" or wrong <= MAX_WRONG:
-                picture.log(way)
+            picture.log(way, 400 if way == "gpu" else 240)
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             say(f"{way}: {error!r}")
             state["tried"][way] = 1.0

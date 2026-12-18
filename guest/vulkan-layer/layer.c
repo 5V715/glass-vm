@@ -219,6 +219,7 @@ static void change_features(VkPhysicalDeviceFeatures *features) {
     features->wideLines = VK_FALSE;
     features->alphaToOne = VK_FALSE;
     features->depthBounds = VK_FALSE;
+    features->dualSrcBlend = VK_FALSE;
 }
 
 static VKAPI_ATTR void VKAPI_CALL get_features(VkPhysicalDevice device, VkPhysicalDeviceFeatures *out) {

@@ -89,6 +89,8 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   - Then Firefox drew an empty page. The GPU lacks `VK_EXT_vertex_attribute_divisor`, and Mesa turns off all
     OpenGL instancing without it. `guest/vulkan-layer/divisor.c` offers the extension for a divisor of 1.
     The tests with lavapipe now have only the extensions and features that the phone has.
+    Since then Firefox draws images but not colours, gradients or text (phone log of 18 December).
+    The phone offers desktop OpenGL 3.2 only, without dual-source blending; the tests now do too.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.

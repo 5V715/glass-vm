@@ -32,7 +32,7 @@ static GLuint target, target_texture, quad_array, quad_buffer;
 
 static GLuint compile(GLenum kind, const char *body) {
     char text[8192];
-    snprintf(text, sizeof(text), "%s\n%s", desktop_gl ? "#version 330 core" :
+    snprintf(text, sizeof(text), "%s\n%s", desktop_gl ? "#version 150\n#extension GL_ARB_explicit_attrib_location : require" :
              "#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;"
              "precision highp isampler2D;precision highp sampler2DArray;", body);
     const char *source = text;
@@ -622,7 +622,7 @@ int main(int argc, char **argv) {
     eglBindAPI(desktop_gl ? EGL_OPENGL_API : EGL_OPENGL_ES_API);
     const EGLint wanted[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, desktop_gl ? EGL_OPENGL_BIT : EGL_OPENGL_ES3_BIT,
                              EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
-    const EGLint desktop_version[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_NONE};
+    const EGLint desktop_version[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE};
     const EGLint embedded_version[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE};
     EGLint count = 0;
     eglChooseConfig(display, wanted, &config, 1, &count);
