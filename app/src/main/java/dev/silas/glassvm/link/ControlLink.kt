@@ -13,7 +13,7 @@ data class GuestInfo(val renderer: String, val accelerated: Boolean, val version
 
     companion object {
         /** The content of guest/overlay/etc/glassvm/version. */
-        const val NEEDED_VERSION = 13
+        const val NEEDED_VERSION = 14
     }
 }
 

@@ -92,7 +92,9 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     Since then Firefox draws images but not colours, gradients or text (phone log of 18 December).
     The phone offers desktop OpenGL 3.2 only, without dual-source blending; the tests now do too.
     Without PBO uploads more appears, but gradients and letters are wrong. Suspected: drawing into
-    textures with 128-bit pixels, which Mesa uses for uploads and Firefox for its data. Being tested.
+    textures with 128-bit pixels. Not the cause: the phone reads zeros from texel buffers with 128-bit
+    integers, which Mesa uses to upload integer textures from a buffer. The layer hides that ability.
+    Gradients and letters are still wrong without that path; small uploads at many places are tested.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.

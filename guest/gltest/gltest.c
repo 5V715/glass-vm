@@ -461,6 +461,25 @@ static void test_uploads(void) {
         snprintf(name, sizeof(name), "float rows changing between draws, %s", how);
         check(name, gradient);
 
+        /* Firefox sends small pieces of rows at many places. */
+        for (int kind = 0; kind < 2; kind++) {
+            begin();
+            texture(GL_TEXTURE_2D, GL_NEAREST);
+            glTexStorage2D(GL_TEXTURE_2D, 1, kind ? GL_RGBA32I : GL_RGBA32F, 1024, 8);
+            for (int row = 0; row < 4; row++)
+                for (int x = 0; x < 1024; x += 37) {
+                    int w = x + 37 > 1024 ? 1024 - x : 37;
+                    const void *data = kind ? (const void *)int_rows[row][x] : (const void *)float_rows[row][x];
+                    GLenum format = kind ? GL_RGBA_INTEGER : GL_RGBA, type = kind ? GL_INT : GL_FLOAT;
+                    if (pass) upload_through_buffer(format, type, x, 3 + row, w, 1, data, (size_t)w * 16);
+                    else glTexSubImage2D(GL_TEXTURE_2D, 0, x, 3 + row, w, 1, format, type, data);
+                }
+            program(QUAD, kind ? ROW_FETCH("isampler2D", "/255.") : ROW_FETCH("sampler2D", ""));
+            draw_quad();
+            snprintf(name, sizeof(name), "%s in small pieces %s", kind ? "integer rows" : "float rows", how);
+            check(name, gradient);
+        }
+
         begin();
         texture(GL_TEXTURE_2D, GL_NEAREST);
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, 2048, 2048);
