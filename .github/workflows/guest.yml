@@ -48,7 +48,7 @@ jobs:
 
       - name: Firefox test
         timeout-minutes: 25
-        run: python3 guest/boot_test.py firefox || { tail -c 6000 guest/out/console-firefox.log; exit 1; }
+        run: python3 guest/boot_test.py firefox || { grep -av 'vk [0-9]*:' guest/out/console-firefox.log | tail -80; exit 1; }
 
       - name: Firefox comparison
         timeout-minutes: 28
@@ -66,11 +66,11 @@ jobs:
             guest/out/*.png
             guest/out/console*.log
             guest/out/packages.list
-          retention-days: 7
+          retention-days: 3
 
       - uses: actions/upload-artifact@v4
         with:
           name: glass-vm-guest
           path: guest/out/glass-vm-guest.zip
           compression-level: 0
-          retention-days: 14
+          retention-days: 5
