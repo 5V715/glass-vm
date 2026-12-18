@@ -268,7 +268,7 @@ static bool is_wide(VkFormat format) {
  * copies the data instead. GLASSVM_VK_INTEGER_TEXEL_BUFFERS=1 keeps it, for tests. */
 static bool hides_texel_buffer(VkFormat format) {
     const char *value = getenv("GLASSVM_VK_INTEGER_TEXEL_BUFFERS");
-    return is_apps_mode() && !(value && *value == '1') &&
+    return false && is_apps_mode() && !(value && *value == '1') &&
            (format == VK_FORMAT_R32G32B32A32_SINT || format == VK_FORMAT_R32G32B32A32_UINT);
 }
 
