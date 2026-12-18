@@ -16,7 +16,16 @@ echo "glassvm: GPU test survived the first frames"
 timeout "${seconds:-7}" stdbuf -oL es2gears_wayland
 echo "glassvm: GPU test survived"
 # Draws with single features and compares the pixels with the right ones.
-for api in gles gl; do timeout 60 glassvm-gltest $api 2>&1 | grep gltest; done
+for api in gles gl; do
+    timeout 60 glassvm-gltest $api > /tmp/gltest-$api.log 2>&1
+    code=$?
+    grep gltest /tmp/gltest-$api.log
+    # Also how it ended, with the last lines if it did not finish.
+    if [ $code -gt 1 ]; then
+        echo "glassvm: gltest $api ended with code $code"
+        grep -v gltest /tmp/gltest-$api.log | tail -5 | sed 's/^/glassvm: gltest said: /'
+    fi
+done
 echo "glassvm: checks finished"
 glassvm-firefox --test
 mkdir -p "$(dirname "$done")"
