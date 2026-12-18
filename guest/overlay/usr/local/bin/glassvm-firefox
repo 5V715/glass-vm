@@ -41,20 +41,17 @@ FULL_REDRAW = {"gfx.webrender.max-partial-present-rects": 0, "gfx.webrender.allo
 ZINK_SAFE = {"ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync", "GALLIUM_THREAD": "0", "mesa_glthread": "false"}
 # The first way that works is chosen, so the ones that cost least come first. Between "gpu" and
 # "cautious" each way changes one thing, so the pictures show which one matters.
+NO_PBO = {"gfx.webrender.pbo-uploads": False}
 WAYS = {
     SOFTWARE: ({"gfx.webrender.software": True}, {"MOZ_WEBRENDER": None}),
     "gpu": ({}, {}),
-    "gles": ({"gfx.egl.prefer-gles": True}, {}),
-    "no-pbo": ({"gfx.webrender.pbo-uploads": False}, {}),
-    # No drawing into textures with 128 bits per pixel. Desktop OpenGL needs that, OpenGL ES does not.
-    "narrow": ({"gfx.egl.prefer-gles": True}, {"GLASSVM_VK_NARROW_TARGETS": "1"}),
-    "narrow-no-pbo": ({"gfx.egl.prefer-gles": True, "gfx.webrender.pbo-uploads": False}, {"GLASSVM_VK_NARROW_TARGETS": "1"}),
-    "full-redraw": (FULL_REDRAW, {}),
-    "plain-shaders": ({"gfx.webrender.use-optimized-shaders": False}, {}),
-    "clean-all": ({}, {"GLASSVM_VK_CLEAN": "all"}),
-    "zink-safe": ({}, ZINK_SAFE),
-    "cautious": ({**FULL_REDRAW, "gfx.webrender.pbo-uploads": False, "gfx.webrender.use-optimized-shaders": False},
-                 {"GLASSVM_VK_CLEAN": "all", **ZINK_SAFE}),
+    # On the Pixel 9a Mesa reads zeros when it uploads integer textures from a buffer. This avoids it.
+    "no-pbo": (NO_PBO, {}),
+    # Firefox collects small uploads in one texture and copies them to their places.
+    "no-batching": ({**NO_PBO, "gfx.webrender.batched-texture-uploads": False}, {}),
+    "draw-copies": ({**NO_PBO, "gfx.webrender.draw-calls-for-texture-copy": True}, {}),
+    "cautious": ({**FULL_REDRAW, **NO_PBO, "gfx.webrender.batched-texture-uploads": False,
+                  "gfx.webrender.use-optimized-shaders": False}, {"GLASSVM_VK_CLEAN": "all", **ZINK_SAFE}),
 }
 # Gradients, text, rounded corners, transparency and an image. Then small parts change one by one,
 # because Firefox redraws only those.
@@ -197,6 +194,13 @@ def test():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
     say("starts, this takes about two minutes")
+    try:
+        library = pathlib.Path("/usr/lib/firefox-esr/libxul.so").read_bytes()
+        names = {name for way in WAYS.values() for name in way[0]}
+        for name in sorted(name for name in names if name.encode() not in library):
+            say("Firefox does not know the setting", name)
+    except OSError as error:
+        say("cannot check the settings:", error)
     # Rarely Firefox opens a window and then does nothing.
     for attempt in range(3):
         begin = time.time()
@@ -228,7 +232,7 @@ def test():
     good = [way for way in WAYS if isinstance(state["tried"].get(way), float) and state["tried"][way] <= MAX_WRONG]
     if not good:
         say("records how Firefox uses the GPU")
-        draw("gpu", url, done, limit, GLASSVM_VK_TRACE="firefox-esr", GLASSVM_VK_TRACE_LINES="1500")
+        draw("no-pbo", url, done, limit, GLASSVM_VK_TRACE="firefox-esr", GLASSVM_VK_TRACE_LINES="1500")
     state["chosen"] = good[0] if good else SOFTWARE
     save(state)
     say("chosen:", state["chosen"])

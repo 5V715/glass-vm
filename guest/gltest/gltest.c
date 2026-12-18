@@ -498,6 +498,99 @@ static void test_uploads(void) {
     }
 }
 
+
+/* ---------------------------------------------------------------- copies and swizzles like Firefox */
+
+typedef void (*CopyImage)(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei);
+
+/* Firefox collects small uploads in one texture and copies the pieces to their places, and it remaps
+ * colour channels with swizzles. */
+static void test_copies(void) {
+    CopyImage copy_image = (CopyImage)eglGetProcAddress("glCopyImageSubData");
+    if (!copy_image) copy_image = (CopyImage)eglGetProcAddress("glCopyImageSubDataEXT");
+    if (!copy_image) copy_image = (CopyImage)eglGetProcAddress("glCopyImageSubDataOES");
+    GLint count = 0;
+    bool has_copy = false;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; i++) has_copy |= strstr((const char *)glGetStringi(GL_EXTENSIONS, i), "copy_image") != NULL;
+    has_copy &= copy_image != NULL;
+    unsigned char gray[N][N];
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) gray[y][x] = bytes[y][x][0];
+    for (int kind = 0; kind < 2; kind++) {
+        GLenum format = kind ? GL_R8 : GL_RGBA8, data_format = kind ? GL_RED : GL_RGBA;
+        const void *data = kind ? (const void *)gray : (const void *)bytes;
+        const char *what = kind ? "gray" : "RGBA";
+        const char *show = kind ? COLOR "uniform sampler2D t;void main(){ivec2 i=ivec2(gl_FragCoord.xy);"
+                                        "c=vec4(texelFetch(t,i+ivec2(300,500),0).r,float(i.y)*4./255.,float(i.x^i.y)*4./255.,1.);}"
+                                : COLOR "uniform sampler2D t;void main(){c=texelFetch(t,ivec2(gl_FragCoord.xy)+ivec2(300,500),0);}";
+        char name[80];
+        GLuint staging = texture(GL_TEXTURE_2D, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, format, 512, 512);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 20, 40, N, N, data_format, GL_UNSIGNED_BYTE, data);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        GLuint atlas = texture(GL_TEXTURE_2D, GL_NEAREST);
+        glTexStorage2D(GL_TEXTURE_2D, 1, format, 2048, 2048);
+        if (has_copy) {
+            begin();
+            copy_image(staging, GL_TEXTURE_2D, 0, 20, 40, 0, atlas, GL_TEXTURE_2D, 0, 300, 500, 0, N, N, 1);
+            glBindTexture(GL_TEXTURE_2D, atlas);
+            program(QUAD, show);
+            draw_quad();
+            snprintf(name, sizeof(name), "copy between textures, %s", what);
+            check(name, gradient);
+        } else {
+            printf("glassvm: gltest: no glCopyImageSubData\n");
+        }
+
+        begin();
+        GLuint from = attach(staging), to = attach(atlas);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+        glBlitFramebuffer(20, 40, 20 + N, 40 + N, 300, 500, 300 + N, 500 + N, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glBindTexture(GL_TEXTURE_2D, atlas);
+        program(QUAD, show);
+        draw_quad();
+        snprintf(name, sizeof(name), "blit between textures, %s", what);
+        check(name, gradient);
+        glDeleteFramebuffers(1, &from);
+        glDeleteFramebuffers(1, &to);
+    }
+
+    /* BGRA data in an RGBA texture, put right by a swizzle. */
+    unsigned char swapped[N][N][4];
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++)
+            for (int i = 0; i < 4; i++) swapped[y][x][i] = bytes[y][x][i == 3 ? 3 : 2 - i];
+    begin();
+    texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, N, N);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, N, N, GL_RGBA, GL_UNSIGNED_BYTE, swapped);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+    program(QUAD, COLOR "uniform sampler2D t;void main(){c=texture(t,uv);}");
+    draw_quad();
+    check("swizzled colours", gradient);
+
+    /* A gray texture read as transparency, like letters. */
+    begin();
+    texture(GL_TEXTURE_2D, GL_NEAREST);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, N, N);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, N, N, GL_RED, GL_UNSIGNED_BYTE, gray);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ZERO);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ZERO);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+    program(QUAD, COLOR "uniform sampler2D t;void main(){vec4 a=texture(t,uv);ivec2 i=ivec2(gl_FragCoord.xy);"
+                  "c=vec4(a.a,float(i.y)*4./255.*a.r,float(i.x^i.y)*4./255.+a.g+a.b,1.);}");
+    draw_quad();
+    check("gray as transparency", gradient);
+}
+
 /* ---------------------------------------------------------------- targets */
 
 static void test_targets(void) {
@@ -772,6 +865,7 @@ int main(int argc, char **argv) {
     test_blend();
     test_textures();
     test_uploads();
+    test_copies();
     test_targets();
     test_integer_target();
     test_like_firefox();

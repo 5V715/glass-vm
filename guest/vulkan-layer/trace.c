@@ -119,7 +119,8 @@ CREATE(Framebuffer, VkFramebuffer, "flags=%x %ux%u next=%s", info->flags, info->
 CREATE(Image, VkImage, "flags=%x type=%d format=%d %ux%u levels=%u layers=%u samples=%d tiling=%d usage=%x next=%s", info->flags,
        info->imageType, info->format, info->extent.width, info->extent.height, info->mipLevels, info->arrayLayers,
        info->samples, info->tiling, info->usage, CHAIN)
-CREATE(ImageView, VkImageView, "type=%d format=%d next=%s", info->viewType, info->format, CHAIN)
+CREATE(ImageView, VkImageView, "type=%d format=%d swizzle=%d%d%d%d aspect=%x next=%s", info->viewType, info->format,
+       info->components.r, info->components.g, info->components.b, info->components.a, info->subresourceRange.aspectMask, CHAIN)
 CREATE(Buffer, VkBuffer, "flags=%x size=%llu usage=%x next=%s", info->flags, (unsigned long long)info->size, info->usage, CHAIN)
 CREATE(BufferView, VkBufferView, "format=%d", info->format)
 CREATE(Sampler, VkSampler, "flags=%x next=%s", info->flags, CHAIN)
