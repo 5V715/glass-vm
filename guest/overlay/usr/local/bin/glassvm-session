@@ -13,6 +13,35 @@ sys.path.insert(0, "/usr/local/lib/glassvm")
 from glassvm_agent import DESKTOP_OK, GPU_INFO, boot_params, classify_renderer  # noqa: E402
 
 GPU_TRIED = "/run/glassvm/gpu-tried"
+
+
+def end_old_session():
+    """Ends the programs of the desktop before this one.
+
+    systemd starts the desktop again when it ends. Its programs belong to the login session, not to
+    the service, so they would survive: two agents on the same port, two GPU tests at once."""
+    def scope(pid):
+        try:
+            with open(f"/proc/{pid}/cgroup") as file:
+                return next((part for part in file.read().split("/") if part.startswith("session-")), None)
+        except OSError:
+            return None
+
+    mine = scope(os.getpid())
+    old = [int(pid) for pid in os.listdir("/proc") if pid.isdigit() and int(pid) != os.getpid()
+           and os.stat(f"/proc/{pid}").st_uid == os.getuid() and scope(pid) not in (None, mine)]
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        for pid in old:
+            try:
+                os.kill(pid, number)
+            except OSError:
+                pass
+        if old and number == signal.SIGTERM:
+            print(f"glassvm: ended {len(old)} programs of the previous desktop", flush=True)
+            subprocess.run(["sleep", "2"])
+
+
+end_old_session()
 GPU_START_TIMEOUT = 45
 # Our build of the driver, see guest/mesa.
 GFXSTREAM_ICD = "/usr/local/share/glassvm/gfxstream_icd.json"
@@ -216,7 +245,11 @@ if accelerated and not apps_only:
     env["GLASSVM_VK_TRACE"] = "labwc"
 command = ["labwc", "-C", "/etc/glassvm/labwc", "-s", "/usr/local/bin/glassvm-autostart"]
 if not accelerated or os.path.exists(DESKTOP_OK):
-    os.execvpe("labwc", command, env)
+    desktop = subprocess.Popen(command, env=env)
+    signal.signal(signal.SIGTERM, lambda *_: desktop.terminate())
+    code = desktop.wait()
+    print(f"glassvm: the desktop ended with code {code}", flush=True)
+    sys.exit(code)
 
 # First start on the GPU. If the desktop ends or hangs before it is up, systemd starts this program
 # again and the check above picks software rendering.
@@ -233,4 +266,5 @@ except subprocess.TimeoutExpired:
         show_stuck(desktop.pid)
         desktop.kill()
         code = 1
+print(f"glassvm: the desktop ended with code {code}", flush=True)
 sys.exit(code)

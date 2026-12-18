@@ -3,6 +3,9 @@
 # mode survives real rendering, and the log gets the frame rate.
 done="$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE"
 [ -e "$done" ] && exit
+# Never twice at once: the pictures of two Firefox tests would mix.
+exec 9> "${XDG_RUNTIME_DIR:-/tmp}/glassvm-gpu-test.lock"
+flock -n 9 || exit
 seconds=$(sed -n 's/.*glassvm.gputest=\([0-9]*\).*/\1/p' /proc/cmdline)
 [ "$seconds" = 0 ] && exit
 eglinfo -B -p wayland 2>&1 | grep -i 'renderer\|profile version\|error\|failed' | sort -u | sed 's/^/glassvm: app sees: /'
