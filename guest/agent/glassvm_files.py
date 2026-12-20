@@ -125,7 +125,10 @@ def serve(phone, tcp):
 
 
 def operations(phone, uid, gid):
-    import fuse  # python3-fusepy, only in the image
+    try:
+        import fusepy as fuse  # Debian's python3-fusepy, only in the image
+    except ImportError:
+        import fuse  # the same from pip
 
     class Files(fuse.Operations):
         def __call__(self, op, *args):
