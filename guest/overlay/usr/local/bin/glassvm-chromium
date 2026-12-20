@@ -21,14 +21,18 @@ from browsertest import SOFTWARE, Browser  # noqa: E402
 
 BROWSER = "/usr/bin/chromium"
 COMMON = ["--ozone-platform=wayland", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
-          "--disable-features=Translate,MediaRouter", "--disable-background-networking"]
-GPU = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization"]
+          "--disable-background-networking"]
+# Chromium's own Vulkan drawing does not work on Wayland, only ANGLE's.
+GPU = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--disable-features=Vulkan,Translate,MediaRouter"]
+CANVAS_ON_CPU = ["--disable-accelerated-2d-canvas"]
 # The first way that works is chosen, so the ones that change least come first.
 WAYS = {
-    SOFTWARE: ["--disable-gpu"],
+    SOFTWARE: ["--disable-gpu", "--disable-features=Translate,MediaRouter"],
     "gpu": GPU,
-    "angle-gles": [*GPU, "--use-gl=angle", "--use-angle=gles"],
-    "angle-vulkan": [*GPU, "--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan"],
+    "gpu-canvas-on-cpu": [*GPU, *CANVAS_ON_CPU],
+    "angle-gles": [*GPU, *CANVAS_ON_CPU, "--use-gl=angle", "--use-angle=gles"],
+    "angle-vulkan": ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", *CANVAS_ON_CPU, "--use-gl=angle", "--use-angle=vulkan",
+                     "--enable-features=VulkanFromANGLE,DefaultANGLEVulkan", "--disable-features=Vulkan,Translate,MediaRouter"],
 }
 
 
