@@ -12,8 +12,8 @@ android {
         applicationId = "dev.silas.glassvm"
         minSdk = 36
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.5.13"
+        versionCode = 20
+        versionName = "0.5.14"
         ndk {
             abiFilters += "arm64-v8a"
         }

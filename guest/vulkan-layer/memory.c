@@ -48,6 +48,7 @@ struct device {
     void *key;
     bool is_opengl, adds_divisor;
     PFN_vkCreateGraphicsPipelines create_pipelines;
+    PFN_vkQueueWaitIdle wait_idle;
     PFN_vkCreateRenderPass create_pass;
     PFN_vkCreateRenderPass2 create_pass2;
     PFN_vkCmdPipelineBarrier barrier;
@@ -243,12 +244,22 @@ static struct device before_submit(VkQueue queue) {
     return next;
 }
 
+/* GLASSVM_VK_SYNC=1: waits until the GPU has really done each submission. If gfxstream reported work
+ * as done too early, Mesa would overwrite upload memory that the GPU still reads. For a test. */
+static VkResult after_submit(VkQueue queue, VkResult result) {
+    static int wanted = -1;
+    if (wanted < 0) wanted = getenv("GLASSVM_VK_SYNC") && *getenv("GLASSVM_VK_SYNC") == '1';
+    if (!wanted || result != VK_SUCCESS) return result;
+    struct device device = find((VkDevice)queue);
+    return device.wait_idle ? device.wait_idle(queue) : result;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo *infos, VkFence fence) {
-    return before_submit(queue).submit(queue, count, infos, fence);
+    return after_submit(queue, before_submit(queue).submit(queue, count, infos, fence));
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL submit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *infos, VkFence fence) {
-    return before_submit(queue).submit2(queue, count, infos, fence);
+    return after_submit(queue, before_submit(queue).submit2(queue, count, infos, fence));
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL allocate(VkDevice device, const VkMemoryAllocateInfo *info,
@@ -514,6 +525,7 @@ VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc, bo
         .is_opengl = is_opengl,
         .adds_divisor = adds_divisor,
         .create_pipelines = NEXT(vkCreateGraphicsPipelines),
+        .wait_idle = NEXT(vkQueueWaitIdle),
         .create_pass = NEXT(vkCreateRenderPass),
         .create_pass2 = NEXT2(vkCreateRenderPass2),
         .barrier = NEXT(vkCmdPipelineBarrier),

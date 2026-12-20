@@ -102,6 +102,9 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     Result: the letter atlas arrives intact, but letters are drawn as solid blocks. Suspected now:
     content marked "don't care", which Mali discards and lavapipe keeps. `keep.c` (GLASSVM_VK_KEEP=1)
     turns that off for a test; the recording shows load/store ops and layout changes.
+    Not the cause: Firefox stores everything, and keeping changed nothing. Next suspect: gfxstream reports
+    work as done too early, so Mesa reuses upload memory the GPU still reads. GLASSVM_VK_SYNC=1 waits
+    for the queue after each submission.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.
