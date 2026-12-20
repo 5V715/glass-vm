@@ -52,7 +52,7 @@ jobs:
 
       - name: Firefox comparison
         timeout-minutes: 50
-        run: python3 guest/gpu_apps_test.py firefox || { grep -av 'png \|vk ' guest/out/console-gpu-apps-safe.log | tail -c 6000; exit 1; }
+        run: python3 guest/gpu_apps_test.py firefox || { grep -av 'png \|vk ' guest/out/console-gpu-apps-safe.log | tail -c 6000; grep -a 'png chromium-\(software\|gpu\) ' guest/out/console-gpu-apps-safe.log; exit 1; }
 
       - name: Show the end of the console log
         if: always()
