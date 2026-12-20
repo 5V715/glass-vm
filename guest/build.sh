@@ -41,7 +41,6 @@ for app in chromium firefox-esr; do
     > "$root/usr/local/share/applications/$app.desktop"
   grep -q "^Exec=/usr/local/bin/$app" "$root/usr/local/share/applications/$app.desktop"
 done
-chroot "$root" flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 chroot "$root" passwd --lock root
 chroot "$root" visudo --check
 install -d -o "$(stat -c %u "$root/home/glass")" -g "$(stat -c %g "$root/home/glass")" "$root/home/glass/Android"
@@ -62,6 +61,7 @@ mesa/build.sh "$(chroot "$root" dpkg-query -W -f '${source:Version}' mesa-vulkan
 chroot "$root" ldd "${driver#"$root"}" | tee /dev/stderr | { ! grep 'not found'; }
 
 mount -t proc proc "$root/proc"
+chroot "$root" flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 chroot "$root" update-initramfs -u -k "$kernel"
 umount "$root/proc"
 chroot "$root" apt-get clean
