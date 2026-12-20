@@ -61,7 +61,10 @@ mesa/build.sh "$(chroot "$root" dpkg-query -W -f '${source:Version}' mesa-vulkan
 chroot "$root" ldd "${driver#"$root"}" | tee /dev/stderr | { ! grep 'not found'; }
 
 mount -t proc proc "$root/proc"
-chroot "$root" flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+# The chroot has no name resolution, so the description of Flathub is fetched out here.
+curl -fsSL https://dl.flathub.org/repo/flathub.flatpakrepo -o "$root/tmp/flathub.flatpakrepo"
+chroot "$root" flatpak remote-add --if-not-exists flathub /tmp/flathub.flatpakrepo
+rm "$root/tmp/flathub.flatpakrepo"
 chroot "$root" update-initramfs -u -k "$kernel"
 umount "$root/proc"
 chroot "$root" apt-get clean
