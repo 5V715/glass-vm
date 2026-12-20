@@ -1,0 +1,13 @@
+[Unit]
+Description=Glass VM shared phone folder at /home/glass/Android
+After=local-fs.target systemd-modules-load.service
+
+[Service]
+ExecStartPre=-/usr/sbin/modprobe fuse
+ExecStart=/usr/bin/python3 /usr/local/lib/glassvm/glassvm_files.py
+ExecStopPost=-/usr/bin/umount -l /home/glass/Android
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -60,6 +60,18 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   18 AUDIO messages over vsock 7001. An empty one means silence. The app plays them with an AudioTrack.
   AVF's own sound device was not used: it needs a second crosvm process, and if that fails the VM
   does not start.
+- **Shared folder:** the person picks a phone folder with Android's folder picker; the app keeps the
+  permission. Linux shows it at `/home/glass/Android` through a FUSE file system (`glassvm_files.py`,
+  root service, `allow_other`, files owned by glass). The app connects to vsock 7002 and answers
+  19 FILE_REQUEST with 20 FILE_REPLY, one at a time: `u8 op, path, u64 offset, u32 size, path, data`
+  (paths as `u16 length` + UTF-8) and `u8 errno` + result. Ops: stat, list, read, write, create, mkdir,
+  delete, rename (replaces), truncate. Android keeps no permissions, so chmod/chown/utimens succeed
+  silently. Without the app the folder is empty and changes fail with ENOTCONN. Chosen over virtiofs
+  and 9p because AVF offers no file sharing for custom VMs, and over SMB/SFTP because those need
+  network setup in the guest.
+- **Apps:** GNOME Software with Debian's packages (PackageKit) and Flathub; a polkit rule lets glass
+  install without a password, like sudo already does. Flatpak apps bring their own Mesa, so they
+  likely draw in software.
 - **Graphics:** Auto goes through VirGL, four gfxstream modes and software until one works. A GPU mode
   counts only if Linux reports the GPU as its renderer and the VM survives. Failures are remembered per
   Android build and app version. Found on a Pixel 9a with Android 17 (December 2026):

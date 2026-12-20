@@ -18,6 +18,7 @@ mmdebstrap --arch=arm64 --variant=apt \
 
 cp -r --no-preserve=ownership overlay/. "$root/"
 install -Dm644 agent/glassvm_agent.py "$root/usr/local/lib/glassvm/glassvm_agent.py"
+install -m644 agent/glassvm_files.py "$root/usr/local/lib/glassvm/glassvm_files.py"
 install -m644 vulkan-layer/libglassvm_gpu_apps.so "$root/usr/local/lib/glassvm/"
 install -m755 present/glassvm-present "$root/usr/local/bin/glassvm-present"
 install -m755 gltest/glassvm-gltest "$root/usr/local/bin/glassvm-gltest"
@@ -32,9 +33,19 @@ echo 'LANG=C.UTF-8' > "$root/etc/default/locale"
 
 chroot "$root" useradd --create-home --shell /bin/bash --groups video,render,input,sudo glass
 install -o "$(stat -c %u "$root/home/glass")" -m644 /dev/null "$root/usr/lib/firefox-esr/defaults/pref/glassvm.js"
+# Debian's launchers start the browsers directly. These start them through our wrappers, which
+# pick the way of drawing that works here.
+mkdir -p "$root/usr/local/share/applications"
+for app in chromium firefox-esr; do
+  sed -E "s|^(Exec=)[^ ]+|\1/usr/local/bin/$app|" "$root/usr/share/applications/$app.desktop" \
+    > "$root/usr/local/share/applications/$app.desktop"
+  grep -q "^Exec=/usr/local/bin/$app" "$root/usr/local/share/applications/$app.desktop"
+done
+chroot "$root" flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 chroot "$root" passwd --lock root
 chroot "$root" visudo --check
-chroot "$root" systemctl enable glassvm-desktop seatd systemd-networkd systemd-resolved systemd-timesyncd
+install -d -o "$(stat -c %u "$root/home/glass")" -g "$(stat -c %g "$root/home/glass")" "$root/home/glass/Android"
+chroot "$root" systemctl enable glassvm-desktop glassvm-files seatd systemd-networkd systemd-resolved systemd-timesyncd
 chroot "$root" systemctl mask systemd-networkd-wait-online
 # The desktop session starts it with our configuration.
 chroot "$root" systemctl --global mask pulseaudio.service pulseaudio.socket
@@ -60,9 +71,11 @@ python3 extract_kernel.py "$(ls "$root"/boot/vmlinuz-* | sort -V | tail -1)" "$o
 cp "$(ls "$root"/boot/initrd.img-* | sort -V | tail -1)" "$out/initrd.img"
 chroot "$root" dpkg-query -W > "$out/packages.list"
 
-# Below 4 GiB so that the zip needs no 64-bit extensions. The app grows it on the phone.
+# What is installed plus room to start with. The app grows it on the phone.
 rm -f "$out/rootfs.img" "$out/glass-vm-guest.zip"
-truncate -s 4600M "$out/rootfs.img"
+used="$(du -sm --one-file-system "$root" | cut -f1)"
+echo "the system uses $used MiB"
+truncate -s "$((used * 115 / 100 + 1200))M" "$out/rootfs.img"
 mkfs.ext4 -q -m 1 -L glassvm -d "$root" "$out/rootfs.img"
 (cd "$out" && zip -6 glass-vm-guest.zip vmlinuz initrd.img rootfs.img)
 ls -lh "$out"

@@ -14,6 +14,8 @@ data class Settings(
     val layout: String,
     val touchSensitivity: Float,
     val mouseSensitivity: Float,
+    /** The folder Linux sees at ~/Android, as Android's folder picker gave it. */
+    val sharedFolder: String? = null,
 ) {
     val vm get() = VmSettings(graphics, memoryMib, layout)
 }
@@ -27,6 +29,7 @@ class SettingsStore(context: Context) {
             preferences.getString("layout", null) ?: KeyCodes.defaultLayout(Locale.getDefault().country),
             preferences.getFloat("touch", 2f),
             preferences.getFloat("mouse", 1f),
+            preferences.getString("shared folder", null),
         ),
     )
     val current: StateFlow<Settings> = mutable
@@ -40,6 +43,7 @@ class SettingsStore(context: Context) {
             putString("layout", new.layout)
             putFloat("touch", new.touchSensitivity)
             putFloat("mouse", new.mouseSensitivity)
+            putString("shared folder", new.sharedFolder)
         }
     }
 

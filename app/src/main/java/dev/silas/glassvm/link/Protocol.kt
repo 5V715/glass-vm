@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 object Protocol {
     const val CONTROL_PORT = 7000L
     const val AUDIO_PORT = 7001L
+    const val FILES_PORT = 7002L
     const val MAX_MESSAGE = 8 * 1024 * 1024
 
     const val INPUT = 1
@@ -20,6 +21,10 @@ object Protocol {
 
     /** 16-bit stereo at 48 kHz, little endian. Empty when Linux goes silent. */
     const val AUDIO = 18
+
+    /** A request of Linux for the shared folder, and the answer, see files/FileServer.kt. */
+    const val FILE_REQUEST = 19
+    const val FILE_REPLY = 20
 
     class Message(val type: Int, val payload: ByteArray)
 

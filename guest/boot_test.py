@@ -23,6 +23,9 @@ from PIL import Image
 here = pathlib.Path(__file__).parent
 sys.path.insert(0, str(here / "agent"))
 import glassvm_agent as agent  # noqa: E402
+import fake_phone  # noqa: E402
+import glassvm_files  # noqa: E402
+import tempfile  # noqa: E402
 
 FIREFOX = sys.argv[1:] == ["firefox"]
 OUT = here / "out"
@@ -88,7 +91,8 @@ qemu = subprocess.Popen([
     "-append", f"root=/dev/vda rw console=ttyAMA0 mem={OFFSET // MIB}M drm_kms_helper.fbdev_emulation=0 glassvm.gpu={GRAPHICS} glassvm.xkb=de "
                f"glassvm.listen=tcp glassvm.fb={RAM_BASE + OFFSET:#x} glassvm.fbsize={REGION:#x}",
     "-netdev", f"user,id=n,hostfwd=tcp:127.0.0.1:{agent.CONTROL_PORT}-:{agent.CONTROL_PORT}"
-               f",hostfwd=tcp:127.0.0.1:{agent.AUDIO_PORT}-:{agent.AUDIO_PORT}",
+               f",hostfwd=tcp:127.0.0.1:{agent.AUDIO_PORT}-:{agent.AUDIO_PORT}"
+               f",hostfwd=tcp:127.0.0.1:{glassvm_files.FILES_PORT}-:{glassvm_files.FILES_PORT}",
     "-device", "virtio-net-pci,netdev=n",
     "-device", "virtio-gpu-pci",  # software mode on the phone also has a plain 2D device
 ], stdin=subprocess.DEVNULL, stdout=open(CONSOLE, "wb"), stderr=subprocess.STDOUT)
@@ -116,6 +120,24 @@ def connect():
             time.sleep(2)
     sys.exit("the guest agent did not answer")
 
+
+# Plays the app's side of the shared folder with a local one.
+phone_folder = tempfile.TemporaryDirectory()
+pathlib.Path(phone_folder.name, "vom-telefon.txt").write_text("Grüße vom Telefon\n")
+
+
+def share_folder():
+    while qemu.poll() is None:
+        try:
+            with socket.create_connection(("127.0.0.1", glassvm_files.FILES_PORT), timeout=5) as sock:
+                sock.settimeout(None)
+                fake_phone.serve(sock, phone_folder.name)  # QEMU accepts before the guest listens
+        except OSError:
+            pass
+        time.sleep(2)
+
+
+threading.Thread(target=share_folder, daemon=True).start()
 
 try:
     control, info = connect()
@@ -243,6 +265,17 @@ try:
     pitch = spectrum.argmax() * 48000 / len(left)
     print(f"sound: {len(pcm)} bytes, peak {np.abs(left).max():.0f}, {pitch:.1f} Hz")
     assert abs(pitch - 440.4) < 3 and np.abs(left).max() > 4000, "the sound did not arrive correctly"
+
+    # The shared folder: Linux copies the phone's file, and the copy arrives on the "phone".
+    agent.write_msg(control, agent.TEXT, "cp /home/glass/Android/vom-telefon.txt /home/glass/Android/von-linux.txt".encode())
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    copy = pathlib.Path(phone_folder.name, "von-linux.txt")
+    deadline = time.time() + 60
+    while time.time() < deadline and not (copy.exists() and copy.stat().st_size):
+        time.sleep(1)
+    assert copy.exists() and copy.read_text() == "Grüße vom Telefon\n", \
+        f"the shared folder did not work, the phone folder has {sorted(p.name for p in pathlib.Path(phone_folder.name).iterdir())}"
+    print("shared folder: the copy arrived")
 
     agent.write_msg(control, agent.SHUTDOWN)
     qemu.wait(timeout=240)

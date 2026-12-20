@@ -11,7 +11,10 @@ import dev.silas.glassvm.avf.GpuBackend
 import dev.silas.glassvm.avf.RunningVm
 import dev.silas.glassvm.avf.VmSpec
 import dev.silas.glassvm.display.SharedFramebuffer
+import dev.silas.glassvm.files.AndroidTree
+import dev.silas.glassvm.files.FileServer
 import dev.silas.glassvm.link.AudioLink
+import dev.silas.glassvm.link.FileLink
 import dev.silas.glassvm.link.CancellableInput
 import dev.silas.glassvm.link.ControlLink
 import dev.silas.glassvm.link.GuestInfo
@@ -151,6 +154,7 @@ class VmController(
         val audio = AudioLink(
             { guestInfo.get() != null && !rejected() }, running::connect, { TrackOutput(devices::external, ::log) }, ::log,
         )
+        val files = FileLink({ guestInfo.get() != null && !rejected() }, running::connect, ::fileServer, ::log)
         val collectors = mutableListOf<CancellableInput>()
         try {
             // Both streams must be drained, or the VM blocks when their pipes are full.
@@ -172,6 +176,7 @@ class VmController(
             control.start()
             devices.start()
             audio.start()
+            files.start()
             while (running.isRunning && !stopRequested && !rejected()) Thread.sleep(POLL_MS)
             if (stopRequested || rejected()) {
                 // Cutting the power can damage the file system. So a guest that is still booting or
@@ -194,6 +199,7 @@ class VmController(
             link = null
             control?.close()
             audio.close()
+            files.close()
             devices.close()
             running.kill()
             collectors.forEach { it.cancel() }
@@ -241,6 +247,15 @@ class VmController(
                 }
             }
         }
+    }
+
+    private var sharedServer: Pair<String, FileServer>? = null
+
+    /** The server for the folder chosen in the settings, made again when the choice changes. */
+    private fun fileServer(): FileServer? {
+        val folder = store.current.value.sharedFolder ?: return null
+        sharedServer?.let { (uri, server) -> if (uri == folder) return server }
+        return FileServer(AndroidTree(context.contentResolver, android.net.Uri.parse(folder))).also { sharedServer = folder to it }
     }
 
     private companion object {

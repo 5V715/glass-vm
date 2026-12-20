@@ -1,0 +1,8 @@
+// The Linux user may already do anything with sudo, so the app store asks for no password.
+polkit.addRule(function (action, subject) {
+    if (subject.user == "glass" &&
+        (action.id.indexOf("org.freedesktop.packagekit.") == 0 ||
+         action.id.indexOf("org.freedesktop.Flatpak.") == 0)) {
+        return polkit.Result.YES;
+    }
+});

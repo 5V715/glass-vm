@@ -306,9 +306,26 @@ private fun ColumnScope.SettingsTab(activity: MainActivity) {
                 }
             }
         }
+        SharedFolder(activity, settings.sharedFolder)
         Sensitivity("Touchpad speed", settings.touchSensitivity) { store.update { copy(touchSensitivity = it) } }
         Sensitivity("Mouse speed", settings.mouseSensitivity) { store.update { copy(mouseSensitivity = it) } }
         ImageImport(activity)
+    }
+}
+
+@Composable
+private fun SharedFolder(activity: MainActivity, folder: String?) {
+    Column {
+        Text("Shared folder", fontWeight = FontWeight.Medium)
+        val name = folder?.let { android.net.Uri.decode(it).substringAfterLast(':').substringAfterLast('/').ifEmpty { "phone storage" } }
+        Text(
+            if (name == null) "Pick a phone folder to see it in Linux at ~/Android." else "\"$name\" is ~/Android in Linux.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(activity::chooseFolder) { Text(if (folder == null) "Choose folder" else "Change") }
+            if (folder != null) TextButton(activity::stopSharing) { Text("Stop sharing") }
+        }
     }
 }
 

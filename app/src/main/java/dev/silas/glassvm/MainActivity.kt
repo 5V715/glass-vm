@@ -82,6 +82,14 @@ class MainActivity : ComponentActivity() {
         // The VM may have been started from the notification or another window meanwhile.
         if (uri != null && vm.state.value is VmState.Off) glassVm.imports.start(uri)
     }
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        contentResolver.takePersistableUriPermission(uri, flags)
+        val old = glassVm.settings.current.value.sharedFolder
+        glassVm.settings.update { copy(sharedFolder = uri.toString()) }
+        if (old != null && old != uri.toString()) releaseFolder(old)
+    }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         VmService.start(this)
     }
@@ -152,6 +160,19 @@ class MainActivity : ComponentActivity() {
         } else {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    fun chooseFolder() = pickFolder.launch(null)
+
+    fun stopSharing() {
+        val old = glassVm.settings.current.value.sharedFolder ?: return
+        glassVm.settings.update { copy(sharedFolder = null) }
+        releaseFolder(old)
+    }
+
+    private fun releaseFolder(uri: String) {
+        val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { contentResolver.releasePersistableUriPermission(android.net.Uri.parse(uri), flags) }
     }
 
     fun chooseImage() = pickImage.launch(arrayOf("application/zip", "application/octet-stream"))
