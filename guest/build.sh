@@ -22,7 +22,7 @@ install -m644 vulkan-layer/libglassvm_gpu_apps.so "$root/usr/local/lib/glassvm/"
 install -m755 present/glassvm-present "$root/usr/local/bin/glassvm-present"
 install -m755 gltest/glassvm-gltest "$root/usr/local/bin/glassvm-gltest"
 chmod 755 "$root"/usr/local/bin/glassvm-*
-chmod 755 "$root/usr/local/bin/firefox-esr"
+chmod 755 "$root/usr/local/bin/firefox-esr" "$root/usr/local/bin/chromium"
 chmod 440 "$root/etc/sudoers.d/glass"
 echo glass-vm > "$root/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 glass-vm\n' > "$root/etc/hosts"
@@ -62,7 +62,7 @@ chroot "$root" dpkg-query -W > "$out/packages.list"
 
 # Below 4 GiB so that the zip needs no 64-bit extensions. The app grows it on the phone.
 rm -f "$out/rootfs.img" "$out/glass-vm-guest.zip"
-truncate -s 3900M "$out/rootfs.img"
+truncate -s 4600M "$out/rootfs.img"
 mkfs.ext4 -q -m 1 -L glassvm -d "$root" "$out/rootfs.img"
 (cd "$out" && zip -6 glass-vm-guest.zip vmlinuz initrd.img rootfs.img)
 ls -lh "$out"

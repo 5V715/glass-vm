@@ -105,6 +105,8 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     Not the cause: Firefox stores everything, and keeping changed nothing. Next suspect: gfxstream reports
     work as done too early, so Mesa reuses upload memory the GPU still reads. GLASSVM_VK_SYNC=1 waits
     for the queue after each submission.
+    Not the cause either. Chromium is offered as a second browser: it draws through ANGLE (desktop GL,
+    GLES or Vulkan), and `glassvm-chromium --test` chooses its way like Firefox's, via `browsertest.py`.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.

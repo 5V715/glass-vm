@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""Starts Chromium in a way that draws correctly on this phone's GPU.
+
+glassvm-chromium [arguments]     starts Chromium in the chosen way
+glassvm-chromium --mode NAME URL starts it in the given way with a new profile
+glassvm-chromium --test          draws a page in every way, compares the pictures, and chooses, see browsertest.py
+
+Chromium draws through ANGLE, which can use desktop OpenGL, OpenGL ES or Vulkan underneath. With
+Vulkan it talks to the phone's GPU without Mesa's OpenGL driver in between.
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, "/usr/local/lib/glassvm")
+from browsertest import SOFTWARE, Browser  # noqa: E402
+
+BROWSER = "/usr/bin/chromium"
+COMMON = ["--ozone-platform=wayland", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
+          "--disable-features=Translate,MediaRouter", "--disable-background-networking"]
+GPU = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization"]
+# The first way that works is chosen, so the ones that change least come first.
+WAYS = {
+    SOFTWARE: ["--disable-gpu"],
+    "gpu": GPU,
+    "angle-gles": [*GPU, "--use-gl=angle", "--use-angle=gles"],
+    "angle-vulkan": [*GPU, "--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan"],
+}
+
+
+def command(way, *arguments):
+    return [BROWSER, *COMMON, *WAYS[way], *arguments]
+
+
+class Chromium(Browser):
+    name = "Chromium"
+    picture_prefix = "chromium-"
+    ways = WAYS
+    trace = ("gpu", "chromium")
+
+    def start(self, way, profile, url, **more):
+        return subprocess.Popen(command(way, f"--user-data-dir={profile}", "--kiosk", url), env={**os.environ, **more},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+
+
+def main():
+    arguments = sys.argv[1:]
+    if arguments == ["--test"]:
+        return Chromium().test()
+    if arguments[:1] == ["--mode"]:
+        for old in glob.glob("/tmp/chromium-mode-*"):
+            shutil.rmtree(old, ignore_errors=True)
+        return Chromium().start(arguments[1], tempfile.mkdtemp(prefix="chromium-mode-"), arguments[2]).wait()
+    way = Chromium().chosen()
+    os.execv(BROWSER, command(way if way in WAYS else SOFTWARE, *arguments))
+
+
+if __name__ == "__main__":
+    main()

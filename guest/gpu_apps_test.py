@@ -39,9 +39,10 @@ def test(level, end="GPU test survived\n", limit=300):
     for name in set(re.findall(r"png (\S+) 0 ", text)):
         pieces = re.findall(rf"png {name} (\d+) ([A-Za-z0-9+/=]+)", text)
         (OUT / f"way-{name}.png").write_bytes(base64.b64decode("".join(piece for _, piece in pieces) + "==="))
-    if "Firefox" in end:
-        print(*[line for line in lines if "Firefox" in line or "gltest" in line], sep="\n")
-        return bool(re.search(r"test: gpu: 0\.\d+% wrong\s", text)) and "chosen: gpu" in text and "WRONG" not in text \
+    if "Chromium" in end:
+        print(*[line for line in lines if "Firefox" in line or "Chromium" in line or "gltest" in line], sep="\n")
+        return bool(re.search(r"Firefox test: gpu: 0\.\d+% wrong\s", text)) and "Firefox test: chosen: gpu" in text \
+            and "Chromium test: chosen: software" not in text and "WRONG" not in text \
             and all(f"gltest {api}: window with partial redraws: ok" in text for api in ("gles", "gl"))
     calls = [line for line in text.splitlines() if "] vk " in line]
     print(f"---- {level}", *lines, f"{len(calls)} recorded calls, for example:", *calls[:3], sep="\n")
@@ -51,7 +52,7 @@ def test(level, end="GPU test survived\n", limit=300):
 
 
 if sys.argv[1:] == ["firefox"]:
-    sys.exit(not test("safe", "Firefox test: chosen:", 1500))
+    sys.exit(not test("safe", "Chromium test: chosen:", 2100))
 failed = [level for level in ("safe", "basic", "plain") if not test(level)]
 if failed:
     sys.exit(f"OpenGL does not work with: {failed}")

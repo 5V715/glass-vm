@@ -4,6 +4,7 @@ curl
 dbus
 dbus-user-session
 e2fsprogs
+chromium
 firefox-esr
 fonts-dejavu-core
 fonts-noto-color-emoji

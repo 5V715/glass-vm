@@ -15,7 +15,7 @@ concurrency:
 jobs:
   guest:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 110
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -51,7 +51,7 @@ jobs:
         run: python3 guest/boot_test.py firefox || { grep -av 'vk [0-9]*:' guest/out/console-firefox.log | tail -80; exit 1; }
 
       - name: Firefox comparison
-        timeout-minutes: 28
+        timeout-minutes: 50
         run: python3 guest/gpu_apps_test.py firefox || { grep -av 'png \|vk ' guest/out/console-gpu-apps-safe.log | tail -c 6000; exit 1; }
 
       - name: Show the end of the console log

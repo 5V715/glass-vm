@@ -28,5 +28,6 @@ for api in gles gl; do
 done
 echo "glassvm: checks finished"
 glassvm-firefox --test
+glassvm-chromium --test
 mkdir -p "$(dirname "$done")"
 touch "$done"
