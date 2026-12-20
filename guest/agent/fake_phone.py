@@ -68,4 +68,5 @@ def serve(sock, root):
         except ConnectionError:
             return
         assert kind == files.FILE_REQUEST, kind
+        print("fake phone: request", payload[:1].hex(), payload[3:3 + payload[2]].decode(errors="replace"), flush=True)
         agent.write_msg(sock, files.FILE_REPLY, answer(root, payload))

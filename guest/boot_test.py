@@ -127,13 +127,18 @@ pathlib.Path(phone_folder.name, "vom-telefon.txt").write_text("Grüße vom Telef
 
 
 def share_folder():
+    last = None
     while qemu.poll() is None:
         try:
             with socket.create_connection(("127.0.0.1", glassvm_files.FILES_PORT), timeout=5) as sock:
                 sock.settimeout(None)
                 fake_phone.serve(sock, phone_folder.name)  # QEMU accepts before the guest listens
-        except OSError:
-            pass
+                problem = "the guest closed the connection"
+        except Exception as error:  # noqa: BLE001 - a broken fake phone must show up in the log
+            problem = repr(error)
+        if problem != last:
+            print("shared folder:", problem, flush=True)
+            last = problem
         time.sleep(2)
 
 

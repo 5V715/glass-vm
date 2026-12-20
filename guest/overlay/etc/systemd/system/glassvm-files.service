@@ -8,6 +8,8 @@ ExecStart=/usr/bin/python3 /usr/local/lib/glassvm/glassvm_files.py
 ExecStopPost=-/usr/bin/umount -l /home/glass/Android
 Restart=always
 RestartSec=2
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target

@@ -109,12 +109,18 @@ class Phone:
 
 
 def serve(phone, tcp):
-    server = agent.listen(FILES_PORT, tcp)
+    try:
+        server = agent.listen(FILES_PORT, tcp)
+    except OSError as error:
+        log(f"can't wait for the phone: {error}")
+        raise
+    log(f"waiting for the phone on port {FILES_PORT}")
     while True:
         client, address = server.accept()
         if not tcp and address[0] != agent.HOST_CID:
             client.close()
             continue
+        log(f"connection from {address}")
         phone.attach(client)
 
 
