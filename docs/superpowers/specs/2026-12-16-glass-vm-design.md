@@ -99,6 +99,9 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
     small pieces work on the phone. Copies, swizzles and batching are ruled out too, and shader precision
     (Mesa computes mediump in 16 bits on every GPU, also in the working simulation). Next: Firefox's
     debug views of its textures and render targets, compared with software rendering.
+    Result: the letter atlas arrives intact, but letters are drawn as solid blocks. Suspected now:
+    content marked "don't care", which Mali discards and lavapipe keeps. `keep.c` (GLASSVM_VK_KEEP=1)
+    turns that off for a test; the recording shows load/store ops and layout changes.
   - Single allocations over 16 MB can fail. `udmabuf` needs a contiguous page list of more than 32 KB
     for them (`kmalloc_array`), and memory on a phone is fragmented. The layer tries up to 25 times.
   - "GPU for everything" still crashes when the desktop exports its first buffer.

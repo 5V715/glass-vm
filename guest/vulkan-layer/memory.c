@@ -27,6 +27,7 @@
  */
 #define _GNU_SOURCE
 #include "divisor.h"
+#include "keep.h"
 #include "memory.h"
 
 #include <pthread.h>
@@ -47,6 +48,10 @@ struct device {
     void *key;
     bool is_opengl, adds_divisor;
     PFN_vkCreateGraphicsPipelines create_pipelines;
+    PFN_vkCreateRenderPass create_pass;
+    PFN_vkCreateRenderPass2 create_pass2;
+    PFN_vkCmdPipelineBarrier barrier;
+    PFN_vkCmdPipelineBarrier2 barrier2;
     PFN_vkGetDeviceProcAddr get_proc;
     PFN_vkDestroyDevice destroy;
     PFN_vkAllocateMemory allocate;
@@ -479,6 +484,28 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_pipelines(VkDevice device, VkPipeli
     return divisor_create_pipelines(find(device).create_pipelines, device, cache, count, infos, allocator, out);
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL create_pass(VkDevice device, const VkRenderPassCreateInfo *info,
+                                                  const VkAllocationCallbacks *allocator, VkRenderPass *out) {
+    return keep_create_render_pass(find(device).create_pass, device, info, allocator, out);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL create_pass2(VkDevice device, const VkRenderPassCreateInfo2 *info,
+                                                   const VkAllocationCallbacks *allocator, VkRenderPass *out) {
+    return keep_create_render_pass2(find(device).create_pass2, device, info, allocator, out);
+}
+
+static VKAPI_ATTR void VKAPI_CALL barrier(VkCommandBuffer buffer, VkPipelineStageFlags from, VkPipelineStageFlags to,
+                                          VkDependencyFlags flags, uint32_t memory_count, const VkMemoryBarrier *memory,
+                                          uint32_t buffer_count, const VkBufferMemoryBarrier *buffers, uint32_t image_count,
+                                          const VkImageMemoryBarrier *images) {
+    /* A command buffer shares the dispatch key of its device. */
+    keep_barrier(find((VkDevice)buffer).barrier, buffer, from, to, flags, memory_count, memory, buffer_count, buffers, image_count, images);
+}
+
+static VKAPI_ATTR void VKAPI_CALL barrier2(VkCommandBuffer buffer, const VkDependencyInfo *info) {
+    keep_barrier2(find((VkDevice)buffer).barrier2, buffer, info);
+}
+
 VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc, bool is_opengl, bool adds_divisor) {
 #define NEXT(name) (PFN_##name) get_proc(handle, #name)
 #define NEXT2(name) (PFN_##name)(get_proc(handle, #name) ? get_proc(handle, #name) : get_proc(handle, #name "KHR"))
@@ -487,6 +514,10 @@ VkResult memory_add_device(VkDevice handle, PFN_vkGetDeviceProcAddr get_proc, bo
         .is_opengl = is_opengl,
         .adds_divisor = adds_divisor,
         .create_pipelines = NEXT(vkCreateGraphicsPipelines),
+        .create_pass = NEXT(vkCreateRenderPass),
+        .create_pass2 = NEXT2(vkCreateRenderPass2),
+        .barrier = NEXT(vkCmdPipelineBarrier),
+        .barrier2 = NEXT2(vkCmdPipelineBarrier2),
         .get_proc = get_proc,
         .destroy = NEXT(vkDestroyDevice),
         .allocate = NEXT(vkAllocateMemory),
@@ -551,6 +582,21 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL memory_get_device_proc(VkDevice handle,
     };
     struct device device = find(handle);
     if (device.adds_divisor && !strcmp(name, "vkCreateGraphicsPipelines")) return (PFN_vkVoidFunction)create_pipelines;
+    if (device.is_opengl && keep_wanted()) {
+        static const struct {
+            const char *name;
+            PFN_vkVoidFunction function;
+        } keeping[] = {
+            {"vkCreateRenderPass", (PFN_vkVoidFunction)create_pass},
+            {"vkCreateRenderPass2", (PFN_vkVoidFunction)create_pass2},
+            {"vkCreateRenderPass2KHR", (PFN_vkVoidFunction)create_pass2},
+            {"vkCmdPipelineBarrier", (PFN_vkVoidFunction)barrier},
+            {"vkCmdPipelineBarrier2", (PFN_vkVoidFunction)barrier2},
+            {"vkCmdPipelineBarrier2KHR", (PFN_vkVoidFunction)barrier2},
+        };
+        for (size_t i = 0; i < sizeof(keeping) / sizeof(*keeping); i++)
+            if (!strcmp(name, keeping[i].name)) return device.get_proc(handle, name) ? keeping[i].function : NULL;
+    }
     PFN_vkVoidFunction next = device.get_proc ? device.get_proc(handle, name) : NULL;
     for (size_t i = 0; next && i < sizeof(own) / sizeof(*own); i++)
         if (!strcmp(name, own[i].name)) return own[i].function;

@@ -130,8 +130,13 @@ CREATE(QueryPool, VkQueryPool, "type=%d count=%u", info->queryType, info->queryC
 RESULT(CreateSwapchainKHR, (VkDevice d, const VkSwapchainCreateInfoKHR *info, const VkAllocationCallbacks *a, VkSwapchainKHR *out),
        (d, info, a, out), "flags=%x images=%u format=%d %ux%u mode=%d usage=%x next=%s", info->flags, info->minImageCount,
        info->imageFormat, info->imageExtent.width, info->imageExtent.height, info->presentMode, info->imageUsage, CHAIN)
+/* Per attachment: format, load and store op, initial and final layout. Mali throws away what is "don't care" (2). */
+#define ATTACHMENT(k) info->attachmentCount > k ? (int)info->pAttachments[k].format : -1, \
+    info->attachmentCount > k ? (int)info->pAttachments[k].loadOp : -1, info->attachmentCount > k ? (int)info->pAttachments[k].storeOp : -1, \
+    info->attachmentCount > k ? (int)info->pAttachments[k].initialLayout : -1, info->attachmentCount > k ? (int)info->pAttachments[k].finalLayout : -1
 RESULT(CreateRenderPass2, (VkDevice d, const VkRenderPassCreateInfo2 *info, const VkAllocationCallbacks *a, VkRenderPass *out),
-       (d, info, a, out), "attachments=%u subpasses=%u next=%s", info->attachmentCount, info->subpassCount, CHAIN)
+       (d, info, a, out), "attachments=%u subpasses=%u [%d load=%d store=%d %d>%d] [%d load=%d store=%d %d>%d] next=%s",
+       info->attachmentCount, info->subpassCount, ATTACHMENT(0), ATTACHMENT(1), CHAIN)
 
 static PFN_vkCreateDescriptorSetLayout next_CreateDescriptorSetLayout;
 static VKAPI_ATTR VkResult VKAPI_CALL my_CreateDescriptorSetLayout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *info,
@@ -273,7 +278,10 @@ VOID(CmdEndRenderPass, (VkCommandBuffer c), (c), "")
 VOID(CmdPipelineBarrier, (VkCommandBuffer c, VkPipelineStageFlags s, VkPipelineStageFlags t, VkDependencyFlags f, uint32_t m,
      const VkMemoryBarrier *pm, uint32_t b, const VkBufferMemoryBarrier *pb, uint32_t i, const VkImageMemoryBarrier *pi),
      (c, s, t, f, m, pm, b, pb, i, pi), "%x>%x memory=%u buffers=%u images=%u", U(s), U(t), m, b, i)
-VOID(CmdPipelineBarrier2, (VkCommandBuffer c, const VkDependencyInfo *i), (c, i), "images=%u", i->imageMemoryBarrierCount)
+#define LAYOUTS(k) i->imageMemoryBarrierCount > k ? (int)i->pImageMemoryBarriers[k].oldLayout : -1, \
+    i->imageMemoryBarrierCount > k ? (int)i->pImageMemoryBarriers[k].newLayout : -1
+VOID(CmdPipelineBarrier2, (VkCommandBuffer c, const VkDependencyInfo *i), (c, i), "images=%u %d>%d %d>%d", i->imageMemoryBarrierCount,
+     LAYOUTS(0), LAYOUTS(1))
 VOID(CmdDraw, (VkCommandBuffer c, uint32_t v, uint32_t i, uint32_t fv, uint32_t fi), (c, v, i, fv, fi), "%u %u", v, i)
 VOID(CmdDrawIndexed, (VkCommandBuffer c, uint32_t n, uint32_t i, uint32_t f, int32_t v, uint32_t fi), (c, n, i, f, v, fi), "%u %u", n, i)
 VOID(CmdBindVertexBuffers, (VkCommandBuffer c, uint32_t f, uint32_t n, const VkBuffer *b, const VkDeviceSize *o), (c, f, n, b, o),
