@@ -282,6 +282,20 @@ try:
         f"the shared folder did not work, the phone folder has {sorted(p.name for p in pathlib.Path(phone_folder.name).iterdir())}"
     print("shared folder: the copy arrived")
 
+    # The screenshot button saves into the shared folder.
+    agent.write_msg(control, agent.TEXT, "glassvm-screenshot 0".encode())
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    shots = pathlib.Path(phone_folder.name, "Screenshots")
+    deadline = time.time() + 60
+    while time.time() < deadline and not any(p.stat().st_size for p in shots.glob("Screenshot *.png")):
+        time.sleep(1)
+    time.sleep(2)  # grim may still be writing
+    found = sorted(shots.glob("Screenshot *.png"))
+    assert found, "the screenshot did not arrive in the shared folder"
+    with Image.open(found[0]) as shot:
+        assert shot.size == size, f"the screenshot is {shot.size}, not {size}"
+    print("screenshot:", found[0].name, "arrived")
+
     agent.write_msg(control, agent.SHUTDOWN)
     qemu.wait(timeout=240)
     print("clean shutdown after", screen.last, "frames")

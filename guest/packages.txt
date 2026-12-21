@@ -27,10 +27,12 @@ libegl1
 libfuse2t64
 libgl1-mesa-dri
 libgles2
+libnotify-bin
 libpam-systemd
 linux-image-arm64
 locales
 login
+mako-notifier
 mesa-utils
 mesa-vulkan-drivers
 nano

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot
+Comment=Picture of the screen, saved to the phone's shared folder
+Exec=/usr/local/bin/glassvm-screenshot
+Icon=camera-photo
+Categories=Utility;

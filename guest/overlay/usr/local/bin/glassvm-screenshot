@@ -1,0 +1,33 @@
+#!/bin/bash
+# Takes a picture of the whole screen. It goes to the phone's shared folder when the phone is
+# connected, otherwise to ~/Pictures/Screenshots.
+#   glassvm-screenshot [seconds to wait first, so a menu can close; default 0.5]
+set -u
+sleep "${1:-0.5}"
+name="Screenshot $(date '+%Y-%m-%d %H-%M-%S').png"
+
+tell() {
+  (timeout 5 notify-send --app-name=Screenshot --expire-time=3000 "$@" || true) >/dev/null 2>&1 &
+}
+
+# Taken locally first: grim writes in small pieces, and each piece would be a trip to the phone.
+picture="$(mktemp --suffix=.png)"
+trap 'rm -f "$picture"' EXIT
+if ! grim "$picture" 2>/dev/null; then
+  tell "No screenshot" "grim could not take it."
+  exit 1
+fi
+
+for dir in "$HOME/Android/Screenshots" "$HOME/Pictures/Screenshots"; do
+  if mkdir -p "$dir" 2>/dev/null && cp "$picture" "$dir/$name" 2>/dev/null; then
+    case "$dir" in
+      "$HOME/Android"/*) tell "Screenshot saved" "On the phone in the shared folder, Screenshots/$name" ;;
+      *) tell "Screenshot saved in Linux" "~/Pictures/Screenshots/$name. Share a phone folder in the app to get them there." ;;
+    esac
+    echo "$dir/$name"
+    exit 0
+  fi
+  rm -f "$dir/$name" 2>/dev/null
+done
+tell "No screenshot" "Neither the shared folder nor ~/Pictures could take it."
+exit 1

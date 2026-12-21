@@ -7,6 +7,7 @@
   <keyboard>
     <default/>
     <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
+    <keybind key="Print"><action name="Execute" command="/usr/local/bin/glassvm-screenshot 0"/></keybind>
     <keybind key="W-space"><action name="Execute" command="fuzzel"/></keybind>
   </keyboard>
   <mouse><default/></mouse>
