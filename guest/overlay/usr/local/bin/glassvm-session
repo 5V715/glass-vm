@@ -1,0 +1,270 @@
+#!/usr/bin/python3
+"""Picks the renderer the VM can really use, records it, then starts the desktop."""
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, "/usr/local/lib/glassvm")
+from glassvm_agent import DESKTOP_OK, GPU_INFO, boot_params, classify_renderer  # noqa: E402
+
+GPU_TRIED = "/run/glassvm/gpu-tried"
+
+
+def end_old_session():
+    """Ends the programs of the desktop before this one.
+
+    systemd starts the desktop again when it ends. Its programs belong to the login session, not to
+    the service, so they would survive: two agents on the same port, two GPU tests at once."""
+    def scope(pid):
+        try:
+            with open(f"/proc/{pid}/cgroup") as file:
+                return next((part for part in file.read().split("/") if part.startswith("session-")), None)
+        except OSError:
+            return None
+
+    mine = scope(os.getpid())
+    old = [int(pid) for pid in os.listdir("/proc") if pid.isdigit() and int(pid) != os.getpid()
+           and os.stat(f"/proc/{pid}").st_uid == os.getuid() and scope(pid) not in (None, mine)]
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        for pid in old:
+            try:
+                os.kill(pid, number)
+            except OSError:
+                pass
+        if old and number == signal.SIGTERM:
+            print(f"glassvm: ended {len(old)} programs of the previous desktop", flush=True)
+            subprocess.run(["sleep", "2"])
+
+
+end_old_session()
+GPU_START_TIMEOUT = 45
+# Our build of the driver, see guest/mesa.
+GFXSTREAM_ICD = "/usr/local/share/glassvm/gfxstream_icd.json"
+LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
+# What Mesa gets to see on the Pixel 9a, so that tests on another driver are realistic. From a log of the phone.
+PHONE_EXTENSIONS = (
+    "VK_KHR_maintenance1 VK_KHR_maintenance2 VK_KHR_maintenance3 VK_KHR_external_memory "
+    "VK_KHR_vulkan_memory_model VK_KHR_pipeline_executable_properties VK_KHR_external_semaphore_fd "
+    "VK_KHR_create_renderpass2 VK_KHR_synchronization2 VK_KHR_buffer_device_address "
+    "VK_EXT_queue_family_foreign VK_KHR_incremental_present VK_EXT_provoking_vertex "
+    "VK_KHR_get_memory_requirements2 VK_EXT_transform_feedback VK_EXT_index_type_uint8 "
+    "VK_KHR_image_format_list VK_KHR_sampler_ycbcr_conversion VK_KHR_imageless_framebuffer "
+    "VK_EXT_image_robustness VK_EXT_custom_border_color VK_KHR_timeline_semaphore "
+    "VK_EXT_scalar_block_layout VK_KHR_swapchain VK_KHR_shader_float16_int8 "
+    "VK_KHR_descriptor_update_template VK_EXT_line_rasterization "
+    "VK_EXT_primitive_topology_list_restart VK_KHR_dedicated_allocation VK_EXT_depth_clip_enable "
+)
+BASIC_EXTENSIONS = (
+    "VK_KHR_maintenance1 VK_KHR_maintenance2 VK_KHR_maintenance3 VK_KHR_bind_memory2 "
+    "VK_KHR_create_renderpass2 VK_KHR_dedicated_allocation VK_KHR_descriptor_update_template "
+    "VK_KHR_external_fence VK_KHR_external_memory VK_KHR_external_semaphore "
+    "VK_KHR_get_memory_requirements2 VK_KHR_image_format_list VK_KHR_imageless_framebuffer "
+    "VK_KHR_storage_buffer_storage_class VK_KHR_swapchain VK_KHR_swapchain_mutable_format "
+    "VK_KHR_timeline_semaphore VK_EXT_scalar_block_layout "
+)
+# How much of the Vulkan driver OpenGL programs may use (glassvm.vk=). See guest/vulkan-layer.
+LEVELS = {
+    "plain": {},
+    "safe": {"GLASSVM_VK_LEVEL": "safe"},
+    "basic": {
+        "GLASSVM_VK_LEVEL": "safe",
+        "GLASSVM_VK_EXTENSIONS": BASIC_EXTENSIONS,
+        # No background work, no optimized second versions of pipelines, few descriptor sets.
+        "ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync",
+        "ZINK_DESCRIPTORS": "lazy",
+        "mesa_glthread": "false",
+        "GALLIUM_THREAD": "0",
+    },
+}
+
+
+def show_stuck(pid):
+    """Prints where in the kernel each thread of a hanging program waits."""
+    for task in glob.glob(f"/proc/{pid}/task/*"):
+        details = []
+        for name in ("comm", "wchan", "syscall"):
+            try:
+                with open(f"{task}/{name}") as file:
+                    details.append(file.read().strip())
+            except OSError as error:
+                details.append(str(error))
+        print("glassvm: stuck:", *details, flush=True)
+
+
+def page_release():
+    """How the patched virtio_gpu driver treats freed GPU memory. See guest/kernel."""
+    values = []
+    for name in ("page_release", "released_pages", "retired_pages"):
+        try:
+            with open(f"/sys/module/virtio_gpu/parameters/{name}") as file:
+                values.append(int(file.read()))
+        except OSError:
+            return "unknown"
+    way, released, retired = values
+    return f"{('not needed', 'on', 'not possible')[way]}, {released} pages released, {retired} retired"
+
+
+def run(command, env, timeout):
+    """Returns the output, or None if the command hangs.
+
+    A program stuck in the GPU driver may not even react to SIGKILL, so nothing waits for it then.
+    """
+    with tempfile.TemporaryFile("w+") as output:
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output,
+                                   stderr=subprocess.STDOUT)
+        try:
+            process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            show_stuck(process.pid)
+            process.kill()
+            return None
+        output.seek(0)
+        return output.read()
+
+
+def probe(env, platform):
+    """Asks Mesa which renderer it gets on the GPU device."""
+    if not os.path.exists("/dev/dri/renderD128"):
+        return "no GPU device"
+    try:
+        output = run(["eglinfo", "-B"], env, 20)
+    except OSError as error:
+        return f"probe failed: {error}"
+    if output is None:
+        return "GPU driver did not answer"
+    section = output.partition(f"{platform} platform:")[2].partition(" platform:")[0]
+    match = re.search(r"renderer(?: string)?:\s*(.+)", section)
+    if not match:
+        print("glassvm: eglinfo says:", *output.splitlines()[:15], sep="\n  ")
+    return match.group(1).strip() if match else f"no {platform} renderer"
+
+
+def explain(env):
+    """Prints what the Vulkan driver says. The console is part of the log in the app."""
+    try:
+        output = run(["vulkaninfo", "--summary"], env, 10)
+    except OSError as error:
+        output = str(error)
+    lines = ["no answer"] if output is None else output.splitlines()[-30:]
+    print("glassvm: vulkaninfo says:", *lines, sep="\n  ", flush=True)
+
+
+params = boot_params()
+mode = params.get("gpu", "software")
+env = dict(os.environ)
+gpu_env = {}
+platform = "GBM"
+# In the "apps" modes the desktop is drawn by the CPU. Only apps use the GPU, and they pass their
+# frames as shared memory. See guest/vulkan-layer. The "lavapipe" mode is for tests.
+apps_only = mode.endswith("-apps")
+if mode == "gfxstream":
+    gpu_env = {"VK_DRIVER_FILES": GFXSTREAM_ICD, "MESA_LOADER_DRIVER_OVERRIDE": "zink", "GALLIUM_DRIVER": "zink"}
+elif apps_only:
+    platform = "Surfaceless"
+    gpu_env = {
+        "VK_DRIVER_FILES": LAVAPIPE_ICD if mode == "lavapipe-apps" else GFXSTREAM_ICD,
+        "GLASSVM_GPU_APPS": "1",
+        "MESA_LOADER_DRIVER_OVERRIDE": "zink",
+        # Not software: the layer presents the GPU as a "CPU" to Mesa.
+        "LIBGL_ALWAYS_SOFTWARE": "1",
+        "MESA_VK_WSI_DEBUG": "sw",
+        # Firefox would take this setup for a software renderer.
+        "MOZ_WEBRENDER": "1",
+    }
+level = params.get("vk", "plain")
+if gpu_env:
+    gpu_env.update({"GLASSVM_VK_LAYER": "1", **LEVELS.get(level, {})})
+if mode == "lavapipe-apps":
+    gpu_env.setdefault("GLASSVM_VK_EXTENSIONS", PHONE_EXTENSIONS)
+    gpu_env["GLASSVM_VK_LIKE"] = "mali"
+    # GPU memory behaves as if the CPU caches were in the way, like on the phone.
+    gpu_env["GLASSVM_VK_SHADOW"] = "1"
+
+
+def image_version():
+    """The app compares this with the version it needs."""
+    try:
+        with open("/etc/glassvm/version") as file:
+            return int(file.read())
+    except (OSError, ValueError):
+        return 0
+
+
+def is_gpu(renderer):
+    return classify_renderer(renderer) or (mode == "lavapipe-apps" and "zink" in renderer)
+
+
+
+renderer = "software (selected)"
+accelerated = False
+if mode != "software":
+    renderer = probe({**env, **gpu_env}, platform)
+    accelerated = is_gpu(renderer)
+    if accelerated:
+        # The second program gets GPU memory at addresses that the first one has used.
+        second = probe({**env, **gpu_env}, platform)
+        if not is_gpu(second):
+            renderer, accelerated = f"the second GPU program failed: {second}", False
+    elif gpu_env:
+        explain({**env, **gpu_env})
+    if accelerated and os.path.exists(GPU_TRIED) and not os.path.exists(DESKTOP_OK):
+        renderer = f"software (the desktop did not start on {renderer})"
+        accelerated = False
+if accelerated:
+    env.update(gpu_env)
+    env["GLASSVM_GPU_MODE"] = f"{mode}-{level}"
+else:
+    env.update({"LIBGL_ALWAYS_SOFTWARE": "1"})
+
+with open(GPU_INFO, "w") as file:
+    json.dump({"mode": mode, "renderer": renderer, "accelerated": accelerated, "version": image_version()}, file)
+print(f"glassvm: mode={mode} vk={level} accelerated={accelerated} renderer={renderer}", flush=True)
+print(f"glassvm: GPU memory release: {page_release()}", flush=True)
+
+layout = params.get("xkb", "us")
+if not re.fullmatch(r"[a-z]{2,8}", layout):
+    layout = "us"
+env.update({
+    # No virtual monitor on the GPU: the desktop is rendered off screen and glassvm-present
+    # copies it into the memory shared with the phone.
+    "WLR_BACKENDS": "headless,libinput",
+    "WLR_LIBINPUT_NO_DEVICES": "1",
+    "WLR_HEADLESS_OUTPUTS": "1",
+    "WLR_RENDERER": "gles2" if accelerated and not apps_only else "pixman",
+    "XKB_DEFAULT_LAYOUT": layout,
+    "MOZ_ENABLE_WAYLAND": "1",
+})
+if accelerated and not apps_only:
+    env["WLR_RENDER_DRM_DEVICE"] = "/dev/dri/renderD128"
+    # Records the desktop's first Vulkan calls, but not those of the apps it starts.
+    env["GLASSVM_VK_TRACE"] = "labwc"
+command = ["labwc", "-C", "/etc/glassvm/labwc", "-s", "/usr/local/bin/glassvm-autostart"]
+if not accelerated or os.path.exists(DESKTOP_OK):
+    desktop = subprocess.Popen(command, env=env)
+    signal.signal(signal.SIGTERM, lambda *_: desktop.terminate())
+    code = desktop.wait()
+    print(f"glassvm: the desktop ended with code {code}", flush=True)
+    sys.exit(code)
+
+# First start on the GPU. If the desktop ends or hangs before it is up, systemd starts this program
+# again and the check above picks software rendering.
+open(GPU_TRIED, "w").close()
+desktop = subprocess.Popen(command, env=env)
+signal.signal(signal.SIGTERM, lambda *_: desktop.terminate())
+try:
+    code = desktop.wait(GPU_START_TIMEOUT)
+except subprocess.TimeoutExpired:
+    if os.path.exists(DESKTOP_OK):
+        code = desktop.wait()
+    else:
+        print("glassvm: the desktop did not start on the GPU in time", flush=True)
+        show_stuck(desktop.pid)
+        desktop.kill()
+        code = 1
+print(f"glassvm: the desktop ended with code {code}", flush=True)
+sys.exit(code)

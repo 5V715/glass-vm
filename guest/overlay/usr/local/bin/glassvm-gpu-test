@@ -1,0 +1,33 @@
+#!/bin/sh
+# Draws spinning gears for a few seconds on the first start with a GPU mode. This shows whether the
+# mode survives real rendering, and the log gets the frame rate.
+done="$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE"
+[ -e "$done" ] && exit
+# Never twice at once: the pictures of two Firefox tests would mix.
+exec 9> "${XDG_RUNTIME_DIR:-/tmp}/glassvm-gpu-test.lock"
+flock -n 9 || exit
+seconds=$(sed -n 's/.*glassvm.gputest=\([0-9]*\).*/\1/p' /proc/cmdline)
+[ "$seconds" = 0 ] && exit
+eglinfo -B -p wayland 2>&1 | grep -i 'renderer\|profile version\|error\|failed' | sort -u | sed 's/^/glassvm: app sees: /'
+echo "glassvm: GPU test starts"
+# The first run records every Vulkan call. If it takes the VM down, the last one is the culprit.
+GLASSVM_VK_TRACE=1 timeout 5 es2gears_wayland > /dev/null
+echo "glassvm: GPU test survived the first frames"
+timeout "${seconds:-7}" stdbuf -oL es2gears_wayland
+echo "glassvm: GPU test survived"
+# Draws with single features and compares the pixels with the right ones.
+for api in gles gl; do
+    timeout 60 glassvm-gltest $api > /tmp/gltest-$api.log 2>&1
+    code=$?
+    grep gltest /tmp/gltest-$api.log
+    # Also how it ended, with the last lines if it did not finish.
+    if [ $code -gt 1 ]; then
+        echo "glassvm: gltest $api ended with code $code"
+        grep -v gltest /tmp/gltest-$api.log | tail -5 | sed 's/^/glassvm: gltest said: /'
+    fi
+done
+echo "glassvm: checks finished"
+glassvm-firefox --test
+glassvm-chromium --test
+mkdir -p "$(dirname "$done")"
+touch "$done"

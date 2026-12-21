@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<openbox_menu>
+  <menu id="root-menu" label="">
+    <item label="Terminal"><action name="Execute" command="foot"/></item>
+    <item label="Chromium"><action name="Execute" command="/usr/local/bin/chromium"/></item>
+    <item label="Files"><action name="Execute" command="thunar"/></item>
+    <item label="Phone folder"><action name="Execute" command="thunar /home/glass/Android"/></item>
+    <item label="Screenshot"><action name="Execute" command="/usr/local/bin/glassvm-screenshot"/></item>
+    <item label="App store"><action name="Execute" command="gnome-software"/></item>
+    <item label="Firefox (no GPU)"><action name="Execute" command="/usr/local/bin/firefox-esr"/></item>
+    <item label="All apps"><action name="Execute" command="fuzzel"/></item>
+    <separator/>
+    <item label="Shut down"><action name="Execute" command="sudo systemctl poweroff"/></item>
+  </menu>
+</openbox_menu>

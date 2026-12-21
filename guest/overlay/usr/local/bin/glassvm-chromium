@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""Starts Chromium in a way that draws correctly on this phone's GPU.
+
+glassvm-chromium [arguments]     starts Chromium in the chosen way
+glassvm-chromium --mode NAME URL starts it in the given way with a new profile
+glassvm-chromium --test          draws a page in every way, compares the pictures, and chooses, see browsertest.py
+
+Chromium draws through ANGLE, which can use desktop OpenGL, OpenGL ES or Vulkan underneath. With
+Vulkan it talks to the phone's GPU without Mesa's OpenGL driver in between.
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.path.insert(0, "/usr/local/lib/glassvm")
+from browsertest import SOFTWARE, Browser  # noqa: E402
+
+BROWSER = "/usr/bin/chromium"
+COMMON = ["--ozone-platform=wayland", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
+          "--disable-background-networking"]
+# Chromium's own Vulkan drawing does not work on Wayland, only ANGLE's.
+GPU = ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--disable-features=Vulkan,Translate,MediaRouter"]
+CANVAS_ON_CPU = ["--disable-accelerated-2d-canvas"]
+# The first way that works is chosen, so the ones that change least come first.
+WAYS = {
+    SOFTWARE: ["--disable-gpu", "--disable-features=Translate,MediaRouter"],
+    "gpu": GPU,
+    "gpu-canvas-on-cpu": [*GPU, *CANVAS_ON_CPU],
+    "angle-gles": [*GPU, *CANVAS_ON_CPU, "--use-gl=angle", "--use-angle=gles"],
+    "angle-vulkan": ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", *CANVAS_ON_CPU, "--use-gl=angle", "--use-angle=vulkan",
+                     "--enable-features=VulkanFromANGLE,DefaultANGLEVulkan", "--disable-features=Vulkan,Translate,MediaRouter"],
+}
+
+
+def command(way, *arguments):
+    return [BROWSER, *COMMON, *WAYS[way], *arguments]
+
+
+class Chromium(Browser):
+    name = "Chromium"
+    picture_prefix = "chromium-"
+    ways = WAYS
+    trace = ("gpu", "chromium")
+
+    def start(self, way, profile, url, **more):
+        process = subprocess.Popen(command(way, f"--user-data-dir={profile}", "--kiosk", url), env={**os.environ, **more},
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+        threading.Thread(target=self.report, args=(way, process.stderr), daemon=True).start()
+        return process
+
+    def report(self, way, stream):
+        """Passes on what Chromium says about the GPU, which shows whether it uses it."""
+        said = 0
+        for line in stream:
+            text = line.decode(errors="replace").strip()
+            if said < 12 and any(word in text for word in ("GPU", "gpu", "ANGLE", "EGL", "Vulkan", "GL_", "viz")):
+                print(f"glassvm: Chromium said ({way}): {text[:300]}", flush=True)
+                said += 1
+
+
+def main():
+    arguments = sys.argv[1:]
+    if arguments == ["--test"]:
+        return Chromium().test()
+    if arguments[:1] == ["--mode"]:
+        for old in glob.glob("/tmp/chromium-mode-*"):
+            shutil.rmtree(old, ignore_errors=True)
+        return Chromium().start(arguments[1], tempfile.mkdtemp(prefix="chromium-mode-"), arguments[2]).wait()
+    way = Chromium().chosen()
+    os.execv(BROWSER, command(way if way in WAYS else SOFTWARE, *arguments))
+
+
+if __name__ == "__main__":
+    main()

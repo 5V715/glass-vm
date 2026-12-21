@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <theme>
+    <cornerRadius>8</cornerRadius>
+    <font place=""><name>DejaVu Sans</name><size>11</size></font>
+  </theme>
+  <keyboard>
+    <default/>
+    <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
+    <keybind key="Print"><action name="Execute" command="/usr/local/bin/glassvm-screenshot 0"/></keybind>
+    <keybind key="W-space"><action name="Execute" command="fuzzel"/></keybind>
+  </keyboard>
+  <mouse><default/></mouse>
+  <libinput>
+    <!-- The phone already applies its own sensitivity. -->
+    <device category="default"><accelProfile>flat</accelProfile></device>
+  </libinput>
+</labwc_config>

@@ -1,0 +1,45 @@
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 120aa06..81d32fa 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1354,6 +1354,24 @@ handle_trace(VkQueue queue, struct vk_device *device, uint32_t current_frame)
+    return result;
+ }
+ 
++/* Glass VM: the hypervisor forces the guest to use the CPU caches for GPU
++ * memory, but the GPU writes past them. Without this the CPU would copy parts
++ * of older frames to the window.
++ */
++static void
++wsi_drop_cpu_caches(const void *start, size_t size)
++{
++#if defined(__aarch64__)
++   uint64_t type;
++   __asm__("mrs %0, ctr_el0" : "=r"(type));
++   const uintptr_t line = (uintptr_t)4 << ((type >> 16) & 15);
++   const uintptr_t end = (uintptr_t)start + size;
++   for (uintptr_t at = (uintptr_t)start & ~(line - 1); at < end; at += line)
++      __asm__ volatile("dc civac, %0" : : "r"(at) : "memory");
++   __asm__ volatile("dsb sy" : : : "memory");
++#endif
++}
++
+ VkResult
+ wsi_common_queue_present(const struct wsi_device *wsi,
+                          VkDevice device,
+@@ -1555,9 +1573,14 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+ #endif
+       }
+ 
+-      if (wsi->sw)
++      if (wsi->sw) {
+ 	      wsi->WaitForFences(device, 1, &swapchain->fences[image_index],
+ 				 true, ~0ull);
++         if (image->cpu_map)
++            wsi_drop_cpu_caches(image->cpu_map,
++                                (size_t)image->row_pitches[0] *
++                                swapchain->image_info.create.extent.height);
++      }
+ 
+       const VkPresentRegionKHR *region = NULL;
+       if (regions && regions->pRegions)

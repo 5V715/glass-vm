@@ -1,0 +1,7 @@
+{
+  "file_format_version": "1.0.0",
+  "ICD": {
+    "library_path": "/usr/local/lib/glassvm/libvulkan_gfxstream.so",
+    "api_version": "1.1.303"
+  }
+}

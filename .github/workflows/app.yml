@@ -1,0 +1,50 @@
+name: App
+
+on:
+  push:
+    paths-ignore: ["docs/**", "**.md", "guest/agent/**", "guest/overlay/**", "guest/*", ".github/workflows/guest.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test, lint and build
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+      - name: Native libraries support 16 KB pages
+        run: |
+          mkdir -p /tmp/apk && cd /tmp/apk
+          unzip -q "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" 'lib/*'
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/zipalign" -c -P 16 -v 4 "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" | grep '\.so'
+          for library in $(find lib -name '*.so'); do
+            echo "$library: $(readelf -lW "$library" | awk '$1 == "LOAD" { print $NF }' | sort -u | xargs)"
+            readelf -lW "$library" | awk '$1 == "LOAD" && strtonum($NF) < 16384 { bad = 1 } END { exit bad }'
+          done
+      - name: Lint findings
+        if: always()
+        run: cat app/build/reports/lint.txt || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: reports
+          path: app/build/reports
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-vm-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7

@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+"""Starts Firefox in a way that draws correctly on this phone's GPU.
+
+glassvm-firefox [arguments]     starts Firefox in the chosen way
+glassvm-firefox --mode NAME URL starts it in the given way with a new profile
+glassvm-firefox --test          draws a page in every way, compares the pictures, and chooses, see browsertest.py
+"""
+import glob
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, "/usr/local/lib/glassvm")
+from browsertest import SOFTWARE, Browser  # noqa: E402
+
+BROWSER = "/usr/bin/firefox-esr"
+# Firefox reads this for every profile. The image makes it writable for the desktop user.
+PREFERENCES = pathlib.Path("/usr/lib/firefox-esr/defaults/pref/glassvm.js")
+QUIET = {
+    "browser.aboutwelcome.enabled": False,
+    "browser.shell.checkDefaultBrowser": False,
+    "datareporting.policy.dataSubmissionEnabled": False,
+    "browser.tabs.warnOnClose": False,
+    "toolkit.startup.max_resumed_crashes": -1,
+}
+FULL_REDRAW = {"gfx.webrender.max-partial-present-rects": 0, "gfx.webrender.allow-partial-present-buffer-age": False}
+ZINK_SAFE = {"ZINK_DEBUG": "nobgc,noopt,nopc,compact,norp,flushsync", "GALLIUM_THREAD": "0", "mesa_glthread": "false"}
+# The first way that works is chosen, so the ones that cost least come first. Between "gpu" and
+# "cautious" each way changes one thing, so the pictures show which one matters.
+NO_PBO = {"gfx.webrender.pbo-uploads": False}
+WAYS = {
+    SOFTWARE: ({"gfx.webrender.software": True}, {"MOZ_WEBRENDER": None}),
+    "gpu": ({}, {}),
+    # On the Pixel 9a Mesa reads zeros when it uploads integer textures from a buffer. This avoids it.
+    "no-pbo": (NO_PBO, {}),
+    # Waits after each submission until the GPU is really done, in case gfxstream reports it too early
+    # and Mesa then overwrites upload memory that the GPU still reads.
+    "sync": (NO_PBO, {"GLASSVM_VK_SYNC": "1"}),
+    "cautious": ({**FULL_REDRAW, **NO_PBO, "gfx.webrender.batched-texture-uploads": False,
+                  "gfx.webrender.use-optimized-shaders": False}, {"GLASSVM_VK_CLEAN": "all", "GLASSVM_VK_KEEP": "1", "GLASSVM_VK_SYNC": "1", **ZINK_SAFE}),
+}
+
+
+def environment(way):
+    env = dict(os.environ, MOZ_ENABLE_WAYLAND="1")
+    for name, value in WAYS[way][1].items():
+        env.pop(name, None)
+        if value is not None:
+            env[name] = value
+    return env
+
+
+def lines(function, preferences):
+    return "".join(f"{function}({json.dumps(name)}, {json.dumps(value)});\n" for name, value in preferences.items())
+
+
+def start(way, profile, url, **more):
+    (pathlib.Path(profile) / "user.js").write_text(
+        lines("user_pref", {**QUIET, "gfx.webrender.software": False, **WAYS[way][0]}))
+    return subprocess.Popen([BROWSER, "--no-remote", "--profile", profile, "--kiosk", url], env={**environment(way), **more},
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+class Firefox(Browser):
+    name = "Firefox"
+    ways = WAYS
+    trace = ("no-pbo", "firefox-esr")
+
+    def start(self, way, profile, url, **more):
+        return start(way, profile, url, **more)
+
+    def check(self):
+        try:
+            library = pathlib.Path("/usr/lib/firefox-esr/libxul.so").read_bytes()
+            names = {name for way in WAYS.values() for name in way[0]}
+            for name in sorted(name for name in names if name.encode() not in library):
+                self.say("Firefox does not know the setting", name)
+        except OSError as error:
+            self.say("cannot check the settings:", error)
+
+
+def main():
+    arguments = sys.argv[1:]
+    if arguments == ["--test"]:
+        return Firefox().test(big_pictures=("gpu", "sync"))
+    if arguments[:1] == ["--mode"]:
+        for old in glob.glob("/tmp/firefox-mode-*"):
+            shutil.rmtree(old, ignore_errors=True)
+        return start(arguments[1], tempfile.mkdtemp(prefix="firefox-mode-"), arguments[2]).wait()
+    way = Firefox().chosen()
+    if way not in WAYS:
+        way = SOFTWARE
+    try:
+        PREFERENCES.write_text(lines("pref", WAYS[way][0]))
+    except OSError as error:
+        print("glassvm: cannot set Firefox up:", error, flush=True)
+    os.execve(BROWSER, [BROWSER, *arguments], environment(way))
+
+
+if __name__ == "__main__":
+    main()
