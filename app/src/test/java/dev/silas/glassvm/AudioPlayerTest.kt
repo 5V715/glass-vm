@@ -1,6 +1,5 @@
 package dev.silas.glassvm
 
-import dev.silas.glassvm.audio.AudioDevices
 import dev.silas.glassvm.audio.AudioOutput
 import dev.silas.glassvm.audio.AudioPlayer
 import org.junit.Assert.assertEquals
