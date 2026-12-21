@@ -55,9 +55,11 @@ class SettingsStore(context: Context) {
         }
     }
 
-    /** GPU modes that failed. Forgotten when Android, the app or the guest image changes, since each may fix them. */
-    private val brokenKey = "broken ${Build.FINGERPRINT} " +
-        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    /**
+     * GPU modes that failed. Forgotten when Android changes, since an update may fix them; app updates
+     * keep them, so a new build starts without trying them again. The settings can forget them too.
+     */
+    private val brokenKey = "broken ${Build.FINGERPRINT}"
     private val mutableBroken = MutableStateFlow(preferences.getStringSet(brokenKey, null)?.toSet() ?: emptySet())
     val brokenGpuModes: StateFlow<Set<String>> = mutableBroken
 

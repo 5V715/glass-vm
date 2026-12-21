@@ -41,6 +41,9 @@ def command(way, *arguments):
 
 
 class Chromium(Browser):
+    # Chose itself on the Pixel 9a with gfxstream: 0.02 % of the test page wrong.
+    untested = "gpu-canvas-on-cpu"
+
     name = "Chromium"
     picture_prefix = "chromium-"
     ways = WAYS

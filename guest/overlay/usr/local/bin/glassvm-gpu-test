@@ -1,6 +1,12 @@
 #!/bin/sh
-# Draws spinning gears for a few seconds on the first start with a GPU mode. This shows whether the
-# mode survives real rendering, and the log gets the frame rate.
+# Checks the GPU mode: spinning gears, single drawing features, and which way each browser draws
+# right. Runs at the start only when the kernel is given glassvm.gputest=SECONDS (CI does); by hand,
+# "glassvm-gpu-test now" runs it again and forgets the browsers' earlier results.
+if [ "${1:-}" = now ]; then
+  rm -f "$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE" "$HOME/.cache/glassvm/"*"-$GLASSVM_GPU_MODE.json"
+elif ! grep -q 'glassvm.gputest=' /proc/cmdline; then
+  exit
+fi
 done="$HOME/.cache/glassvm/gpu-test-$GLASSVM_GPU_MODE"
 [ -e "$done" ] && exit
 # Never twice at once: the pictures of two Firefox tests would mix.

@@ -65,7 +65,9 @@ The user is `glass`, with `sudo` and no password.
 
 ## Settings
 
-- **Graphics:** *Automatic* tries the GPU modes in turn and remembers which ones fail on this phone.
+- **Graphics:** *Automatic* tries the GPU modes in turn and remembers which ones fail on this phone,
+  until the next Android update. `glassvm-gpu-test now` in the Linux terminal checks the GPU mode
+  and lets the browsers test again which way of drawing works.
 - **Sound output** and **Microphone:** *External display* (the default) uses the display's speakers or
   microphone when it has them and Android's choice otherwise. You can also pick *Android's choice*, a
   specific device such as Bluetooth headphones, or turn the microphone off.
