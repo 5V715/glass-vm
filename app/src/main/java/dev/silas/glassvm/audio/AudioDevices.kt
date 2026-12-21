@@ -93,9 +93,12 @@ class AudioDevices(
             AudioDeviceInfo.TYPE_HDMI,
         )
 
+        /** Hidden from apps, but listed among the inputs. */
+        private const val TYPE_ECHO_REFERENCE = 28
+
         /** Not for sound a person hears or says. */
         private val IGNORED = setOf(
-            AudioDeviceInfo.TYPE_TELEPHONY, AudioDeviceInfo.TYPE_REMOTE_SUBMIX, AudioDeviceInfo.TYPE_ECHO_REFERENCE,
+            AudioDeviceInfo.TYPE_TELEPHONY, AudioDeviceInfo.TYPE_REMOTE_SUBMIX, TYPE_ECHO_REFERENCE,
             AudioDeviceInfo.TYPE_FM_TUNER, AudioDeviceInfo.TYPE_BUS, AudioDeviceInfo.TYPE_IP,
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
         )

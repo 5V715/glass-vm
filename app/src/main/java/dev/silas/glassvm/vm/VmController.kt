@@ -217,7 +217,6 @@ class VmController(
             }, ::log, clipboard::fromLinux)
             link = control
             control.start()
-            devices.start()
             audio.start()
             files.start()
             while (running.isRunning && !stopRequested && !rejected()) Thread.sleep(POLL_MS)
@@ -243,7 +242,6 @@ class VmController(
             control?.close()
             audio.close()
             files.close()
-            devices.close()
             running.kill()
             collectors.forEach { it.cancel() }
         }
