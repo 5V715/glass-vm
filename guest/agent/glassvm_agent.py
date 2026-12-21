@@ -4,6 +4,7 @@
 Runs inside the labwc session. Wire format and message types are described in
 docs/superpowers/specs/2026-12-16-glass-vm-design.md.
 """
+import base64
 import json
 import os
 import socket
@@ -11,13 +12,15 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 CONTROL_PORT, AUDIO_PORT = 7000, 7001
 MAX_MESSAGE = 8 * 1024 * 1024
 HOST_CID = 2
 
-INPUT, TEXT, SHUTDOWN, START, STOP = 1, 2, 3, 4, 5
+INPUT, TEXT, SHUTDOWN, START, STOP, CLIPBOARD = 1, 2, 3, 4, 5, 6
 HELLO, ERROR, AUDIO = 16, 17, 18
+GUEST_CLIPBOARD = 21  # 19 and 20 are the shared folder's, see glassvm_files.py
 
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 BTN_MOUSE_FIRST, BTN_MOUSE_LAST = 0x110, 0x117
@@ -157,6 +160,82 @@ def type_text(text):
     subprocess.run(["wtype", "--", text], timeout=10, check=False)
 
 
+# ---------------------------------------------------------------- clipboard
+
+CLIPBOARD_LIMIT = 1024 * 1024
+TEXT_TYPE = "text/plain;charset=utf-8"
+
+
+def watch_clipboard(on_text):
+    """Calls on_text with every text that is copied in Linux, until wl-paste ends."""
+    # The command runs once per change; base64 keeps each text on one line.
+    watcher = subprocess.Popen(["wl-paste", "--type", "text", "--watch", "sh", "-c", "base64 -w0; echo"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    with watcher:
+        for line in watcher.stdout:
+            try:
+                on_text(base64.b64decode(line.strip()).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                pass  # not text after all
+
+
+def copy_to_clipboard(text):
+    # wl-copy stays in the background and offers the text until something else is copied.
+    subprocess.run(["wl-copy", "--type", TEXT_TYPE], input=text.encode(), timeout=10, check=False)
+
+
+class Clipboard:
+    """Keeps the clipboards of Linux and the phone the same, for text.
+
+    Both sides report every change, also the ones that came from the other side. Remembering the
+    last text stops it from going back and forth forever.
+    """
+
+    def __init__(self, copy=copy_to_clipboard):
+        self.copy = copy
+        self.lock = threading.Lock()
+        self.last = None
+        self.phone = None  # sends a text to the phone
+
+    def connect(self, send):
+        with self.lock:
+            self.phone = send
+
+    def disconnect(self, send):
+        with self.lock:
+            if self.phone == send:
+                self.phone = None
+
+    def from_phone(self, text):
+        with self.lock:
+            if text == self.last:
+                return
+            self.last = text
+        self.copy(text)
+
+    def from_linux(self, text):
+        if not text or len(text.encode()) > CLIPBOARD_LIMIT:
+            return
+        with self.lock:
+            if text == self.last:
+                return
+            self.last = text
+            send = self.phone
+        if send:
+            send(text)
+
+    def watch(self, watcher=watch_clipboard):
+        def run():
+            while True:
+                try:
+                    watcher(self.from_linux)
+                except OSError as error:
+                    log(f"clipboard: {error}")
+                time.sleep(2)  # wl-paste ends when the desktop restarts
+
+        threading.Thread(target=run, daemon=True).start()
+
+
 def power_off():
     subprocess.run(["sudo", "-n", "systemctl", "poweroff"], timeout=10, check=False)
 
@@ -168,7 +247,8 @@ def parse_input(payload):
 
 
 class ControlSession:
-    def __init__(self, device, display, type_text=type_text, power_off=power_off, info=None):
+    def __init__(self, device, display, type_text=type_text, power_off=power_off, info=None, clipboard=None):
+        self.clipboard = clipboard
         self.device = device
         self.display = display
         self.type_text = type_text
@@ -187,8 +267,17 @@ class ControlSession:
             except OSError:
                 pass  # the phone is gone
 
+        def send_clipboard(text):
+            try:
+                with write_lock:
+                    write_msg(sock, GUEST_CLIPBOARD, text.encode())
+            except OSError:
+                pass  # the phone is gone
+
         with write_lock:
             write_msg(sock, HELLO, json.dumps(self.info).encode())
+        if self.clipboard:
+            self.clipboard.connect(send_clipboard)
         try:
             while True:
                 kind, payload = read_msg(sock)
@@ -202,7 +291,11 @@ class ControlSession:
                     self.display.stop()
                 elif kind == SHUTDOWN:
                     self.power_off()
+                elif kind == CLIPBOARD and self.clipboard:
+                    self.clipboard.from_phone(payload.decode("utf-8", "replace"))
         finally:
+            if self.clipboard:
+                self.clipboard.disconnect(send_clipboard)
             # A key held while the phone disconnects would otherwise repeat forever.
             if self.held:
                 self.device.emit([(EV_KEY, code, 0) for code in sorted(self.held)])
@@ -315,8 +408,10 @@ def main():
     audio = listen(AUDIO_PORT, tcp)
     threading.Thread(target=accept_loop, args=(audio, stream_audio, tcp), daemon=True).start()
     open(DESKTOP_OK, "w").close()
+    clipboard = Clipboard()
+    clipboard.watch()
     accept_loop(server,
-                lambda sock: ControlSession(device, display, info=info).serve(sock), tcp)
+                lambda sock: ControlSession(device, display, info=info, clipboard=clipboard).serve(sock), tcp)
 
 
 if __name__ == "__main__":

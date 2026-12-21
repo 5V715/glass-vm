@@ -22,6 +22,7 @@ class ControlLink(
     private val connect: (Long) -> ParcelFileDescriptor,
     private val onGuest: (GuestInfo?) -> Unit,
     private val log: (String) -> Unit,
+    private val onClipboard: (String) -> Unit = {},
 ) {
     private val queue = LinkedBlockingQueue<ByteArray>(QUEUE_LIMIT)
 
@@ -90,7 +91,10 @@ class ControlLink(
             runCatching {
                 while (true) {
                     val message = Protocol.read(stream.input)
-                    if (message.type == Protocol.ERROR) log("Linux: ${message.payload.decodeToString()}")
+                    when (message.type) {
+                        Protocol.ERROR -> log("Linux: ${message.payload.decodeToString()}")
+                        Protocol.GUEST_CLIPBOARD -> onClipboard(message.payload.decodeToString())
+                    }
                 }
             }
         }

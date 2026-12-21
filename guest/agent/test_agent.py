@@ -72,6 +72,48 @@ class DisplayTest(unittest.TestCase):
         self.assertIn("cannot start", self.errors.pop())
 
 
+class ClipboardTest(unittest.TestCase):
+    def test_both_ways_without_echo(self):
+        copied, sent = [], []
+        clipboard = agent.Clipboard(copied.append)
+        clipboard.connect(sent.append)
+        clipboard.from_phone("vom Telefon")
+        clipboard.from_linux("vom Telefon")  # wl-paste reports what we just copied
+        clipboard.from_linux("aus Linux")
+        clipboard.from_phone("aus Linux")  # the phone reports it back
+        clipboard.from_linux("")
+        clipboard.from_linux("x" * (agent.CLIPBOARD_LIMIT + 1))
+        self.assertEqual((["vom Telefon"], ["aus Linux"]), (copied, sent))
+
+    def test_only_the_current_phone_is_told(self):
+        old, new = [], []
+        clipboard = agent.Clipboard(lambda text: None)
+        clipboard.connect(old.append)
+        clipboard.connect(new.append)
+        clipboard.disconnect(old.append)
+        clipboard.from_linux("a")
+        clipboard.disconnect(new.append)
+        clipboard.from_linux("b")
+        self.assertEqual(([], ["a"]), (old, new))
+
+    def test_session_passes_texts(self):
+        copied = []
+        clipboard = agent.Clipboard(copied.append)
+        display = agent.Display(lambda: subprocess.Popen(["false"]), lambda *mode: None)
+        session = agent.ControlSession(FakeDevice(), display, info={}, clipboard=clipboard)
+        ours, theirs = socket.socketpair()
+        thread = threading.Thread(target=agent.run_client, args=(theirs, session.serve))
+        thread.start()
+        agent.read_msg(ours)
+        agent.write_msg(ours, agent.CLIPBOARD, "Grüße".encode())
+        self.assertTrue(wait_until(lambda: copied == ["Grüße"]))
+        clipboard.from_linux("zurück")
+        self.assertEqual((agent.GUEST_CLIPBOARD, "zurück".encode()), agent.read_msg(ours))
+        ours.close()
+        thread.join(5)
+        self.assertIsNone(clipboard.phone)
+
+
 class ControlTest(unittest.TestCase):
     def test_messages_and_release_on_disconnect(self):
         device, typed, off = FakeDevice(), [], []

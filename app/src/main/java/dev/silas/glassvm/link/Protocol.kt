@@ -22,6 +22,12 @@ object Protocol {
     /** 16-bit stereo at 48 kHz, little endian. Empty when Linux goes silent. */
     const val AUDIO = 18
 
+    /** Text copied on the phone, for Linux's clipboard. */
+    const val CLIPBOARD = 6
+
+    /** Text copied in Linux, for the phone's clipboard. */
+    const val GUEST_CLIPBOARD = 21
+
     /** A request of Linux for the shared folder, and the answer, see files/FileServer.kt. */
     const val FILE_REQUEST = 19
     const val FILE_REPLY = 20

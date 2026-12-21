@@ -152,10 +152,13 @@ try:
     console = CONSOLE.read_text(errors="replace")
     assert "GPU memory release: not needed" in console, "the patched GPU driver is not loaded"
 
+    clips = []
+
     def receive():
         try:
             while True:
-                errors.append(agent.read_msg(control))
+                message = agent.read_msg(control)
+                (clips if message[0] == agent.GUEST_CLIPBOARD else errors).append(message)
         except OSError:
             pass
 
@@ -281,6 +284,19 @@ try:
     assert copy.exists() and copy.read_text() == "Grüße vom Telefon\n", \
         f"the shared folder did not work, the phone folder has {sorted(p.name for p in pathlib.Path(phone_folder.name).iterdir())}"
     print("shared folder: the copy arrived")
+
+    # The clipboard, both ways. The phone's text is pasted into a file in the shared folder.
+    agent.write_msg(control, agent.CLIPBOARD, "Zwischenablage vom Telefon".encode())
+    time.sleep(2)
+    agent.write_msg(control, agent.TEXT, "wl-paste > /home/glass/Android/clip.txt; printf 'aus Linux' | wl-copy".encode())
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    clip = pathlib.Path(phone_folder.name, "clip.txt")
+    deadline = time.time() + 60
+    while time.time() < deadline and not (clips and clip.exists() and clip.stat().st_size):
+        time.sleep(1)
+    assert clip.exists() and clip.read_text().strip() == "Zwischenablage vom Telefon", "the phone's clipboard did not arrive in Linux"
+    assert (agent.GUEST_CLIPBOARD, "aus Linux".encode()) in clips, f"Linux's clipboard did not arrive, got {clips}"
+    print("clipboard: both ways")
 
     # The screenshot button saves into the shared folder.
     agent.write_msg(control, agent.TEXT, "glassvm-screenshot 0".encode())

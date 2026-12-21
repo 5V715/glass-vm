@@ -135,6 +135,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        // Something may have been copied in another app meanwhile.
+        if (hasFocus) vm.checkPhoneClipboard()
         // Keys that go up while another window has focus are never reported here.
         if (!hasFocus) {
             keyboard.releaseAll()

@@ -69,6 +69,13 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   silently. Without the app the folder is empty and changes fail with ENOTCONN. Chosen over virtiofs
   and 9p because AVF offers no file sharing for custom VMs, and over SMB/SFTP because those need
   network setup in the guest.
+- **Clipboard:** text only, both ways over the control link: 6 CLIPBOARD (phone to guest) and
+  21 GUEST_CLIPBOARD. The agent watches with `wl-paste --watch` and sets with `wl-copy`. Both sides
+  remember the last text, so nothing goes back and forth. Android lets only the focused app read
+  the clipboard and shows a message when it does, so the app reads it only when the clip's timestamp
+  changed, and on focus. Limit 1 MiB.
+- **Screenshots:** `glassvm-screenshot` (menu, bar button, Apps, Print) saves into
+  `~/Android/Screenshots` when the phone folder is connected, else `~/Pictures/Screenshots`.
 - **Apps:** GNOME Software with Debian's packages (PackageKit) and Flathub; a polkit rule lets glass
   install without a password, like sudo already does. Flatpak apps bring their own Mesa, so they
   likely draw in software.

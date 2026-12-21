@@ -1,6 +1,10 @@
 package dev.silas.glassvm.vm
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
@@ -14,6 +18,7 @@ import dev.silas.glassvm.display.SharedFramebuffer
 import dev.silas.glassvm.files.AndroidTree
 import dev.silas.glassvm.files.FileServer
 import dev.silas.glassvm.link.AudioLink
+import dev.silas.glassvm.link.ClipboardSync
 import dev.silas.glassvm.link.FileLink
 import dev.silas.glassvm.link.CancellableInput
 import dev.silas.glassvm.link.ControlLink
@@ -49,6 +54,36 @@ class VmController(
 ) {
     private val mutableState = MutableStateFlow<VmState>(VmState.Off())
     val state: StateFlow<VmState> = mutableState
+
+    private val clipboardManager = context.getSystemService(ClipboardManager::class.java)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Text copied on the phone goes to Linux and back. */
+    private val clipboard = ClipboardSync({ send(Protocol.CLIPBOARD, it.encodeToByteArray()) }) { text ->
+        mainHandler.post { clipboardManager.setPrimaryClip(ClipData.newPlainText("Linux", text)) }
+    }
+
+    @Volatile
+    private var lastClipTime = -1L
+
+    init {
+        clipboardManager.addPrimaryClipChangedListener { checkPhoneClipboard() }
+    }
+
+    /**
+     * Android lets only the app in focus read the clipboard, and says so each time with a message.
+     * So it is read only when the clip is new, and also when the app gets the focus back.
+     */
+    fun checkPhoneClipboard(force: Boolean = false) {
+        mainHandler.post {
+            val description = clipboardManager.primaryClipDescription ?: return@post
+            if (!force && description.timestamp == lastClipTime) return@post
+            val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return@post
+            lastClipTime = description.timestamp
+            val text = if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(context)?.toString() else null
+            clipboard.fromPhone(text)
+        }
+    }
 
     private val mutableLog = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = mutableLog
@@ -166,12 +201,14 @@ class VmController(
                     if (!rejected()) displayMode?.let(::sendDisplayMode)
                     log("Linux is up, renderer: ${guest.renderer}, image ${guest.version}")
                     if (guest.isOld) log("The Linux image is older than the app. Import the one that came with it.")
+                    clipboard.reset()
+                    checkPhoneClipboard(force = true)
                 }
                 mutableState.update {
                     val active = it is VmState.Booting || it is VmState.Running
                     if (active && !rejected()) VmState.Running(backend, guest) else it
                 }
-            }, ::log)
+            }, ::log, clipboard::fromLinux)
             link = control
             control.start()
             devices.start()
