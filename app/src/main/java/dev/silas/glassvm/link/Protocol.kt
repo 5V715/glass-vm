@@ -25,6 +25,9 @@ object Protocol {
     /** Text copied on the phone, for Linux's clipboard. */
     const val CLIPBOARD = 6
 
+    /** A controller's buttons and sticks: u8 pad, then events like INPUT, see input/Gamepads.kt. */
+    const val GAMEPAD = 7
+
     /** Text copied in Linux, for the phone's clipboard. */
     const val GUEST_CLIPBOARD = 21
 
@@ -47,6 +50,8 @@ object Protocol {
     fun start(width: Int, height: Int, fps: Int): ByteArray =
         ByteBuffer.allocate(6).putShort(width.toShort()).putShort(height.toShort()).putShort(fps.toShort()).array()
 
+    fun gamepad(pad: Int, events: List<InputEvent>): ByteArray = byteArrayOf(pad.toByte()) + input(events)
+
     fun input(events: List<InputEvent>): ByteArray {
         val buffer = ByteBuffer.allocate(events.size * 8)
         events.forEach { buffer.putShort(it.type.toShort()).putShort(it.code.toShort()).putInt(it.value) }
@@ -59,5 +64,6 @@ data class InputEvent(val type: Int, val code: Int, val value: Int) {
     companion object {
         const val EV_KEY = 1
         const val EV_REL = 2
+        const val EV_ABS = 3
     }
 }

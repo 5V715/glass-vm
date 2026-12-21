@@ -18,11 +18,11 @@ CONTROL_PORT, AUDIO_PORT = 7000, 7001
 MAX_MESSAGE = 8 * 1024 * 1024
 HOST_CID = 2
 
-INPUT, TEXT, SHUTDOWN, START, STOP, CLIPBOARD = 1, 2, 3, 4, 5, 6
+INPUT, TEXT, SHUTDOWN, START, STOP, CLIPBOARD, GAMEPAD = 1, 2, 3, 4, 5, 6, 7
 HELLO, ERROR, AUDIO = 16, 17, 18
 GUEST_CLIPBOARD = 21  # 19 and 20 are the shared folder's, see glassvm_files.py
 
-EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 BTN_MOUSE_FIRST, BTN_MOUSE_LAST = 0x110, 0x117
 GPU_INFO = "/run/glassvm/gpu.json"
 DESKTOP_OK = "/run/glassvm/desktop-ok"  # tells glassvm-session that the renderer works
@@ -155,6 +155,70 @@ class UInput:
                 device.syn()
 
 
+# What the xpad driver reports for an Xbox 360 pad. Games and browsers know this one.
+PAD_BUTTONS = (0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e)
+PAD_STICKS = (0x00, 0x01, 0x03, 0x04)  # left x, y, right x, y
+PAD_TRIGGERS = (0x02, 0x05)
+PAD_HAT = (0x10, 0x11)
+MAX_PADS = 4
+
+
+def make_pad(number):
+    import evdev
+    from evdev import AbsInfo, ecodes
+    stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
+    trigger = AbsInfo(0, 0, 255, 0, 0, 0)
+    hat = AbsInfo(0, -1, 1, 0, 0, 0)
+    return evdev.UInput({
+        ecodes.EV_KEY: list(PAD_BUTTONS),
+        ecodes.EV_ABS: [(code, stick) for code in PAD_STICKS] + [(code, trigger) for code in PAD_TRIGGERS]
+                       + [(code, hat) for code in PAD_HAT],
+    }, name="Microsoft X-Box 360 pad" + (f" {number + 1}" if number else ""),
+        vendor=0x045e, product=0x028e, version=0x110, bustype=ecodes.BUS_USB)
+
+
+def parse_gamepad(payload):
+    if not payload or (len(payload) - 1) % 8 or payload[0] >= MAX_PADS:
+        raise ConnectionError("malformed GAMEPAD message")
+    return payload[0], [event for event in struct.iter_unpack(">HHi", payload[1:])
+                        if (event[0] == EV_KEY and event[1] in PAD_BUTTONS)
+                        or (event[0] == EV_ABS and event[1] in PAD_STICKS + PAD_TRIGGERS + PAD_HAT)]
+
+
+class Gamepads:
+    """The phone's controllers. A pad appears in Linux when its controller is first used."""
+
+    def __init__(self, make=make_pad):
+        self.make = make
+        self.pads = {}
+        self.held = {}  # pad: {(type, code): value} that is not at rest
+        self.lock = threading.Lock()
+
+    def emit(self, number, events):
+        with self.lock:
+            if number not in self.pads:
+                self.pads[number] = self.make(number)
+                log(f"controller {number + 1} connected")
+            pad, held = self.pads[number], self.held.setdefault(number, {})
+            for kind, code, value in events:
+                pad.write(kind, code, value)
+                if value:
+                    held[(kind, code)] = value
+                else:
+                    held.pop((kind, code), None)
+            pad.syn()
+
+    def release(self):
+        """A button held while the phone disconnects would otherwise stay down."""
+        with self.lock:
+            for number, held in self.held.items():
+                if held:
+                    for kind, code in held:
+                        self.pads[number].write(kind, code, 0)
+                    self.pads[number].syn()
+                    held.clear()
+
+
 def type_text(text):
     # wtype sends characters, not key codes, so it does not depend on the keyboard layout.
     subprocess.run(["wtype", "--", text], timeout=10, check=False)
@@ -247,8 +311,10 @@ def parse_input(payload):
 
 
 class ControlSession:
-    def __init__(self, device, display, type_text=type_text, power_off=power_off, info=None, clipboard=None):
+    def __init__(self, device, display, type_text=type_text, power_off=power_off, info=None, clipboard=None,
+                 gamepads=None):
         self.clipboard = clipboard
+        self.gamepads = gamepads
         self.device = device
         self.display = display
         self.type_text = type_text
@@ -291,9 +357,13 @@ class ControlSession:
                     self.display.stop()
                 elif kind == SHUTDOWN:
                     self.power_off()
+                elif kind == GAMEPAD and self.gamepads:
+                    self.gamepads.emit(*parse_gamepad(payload))
                 elif kind == CLIPBOARD and self.clipboard:
                     self.clipboard.from_phone(payload.decode("utf-8", "replace"))
         finally:
+            if self.gamepads:
+                self.gamepads.release()
             if self.clipboard:
                 self.clipboard.disconnect(send_clipboard)
             # A key held while the phone disconnects would otherwise repeat forever.
@@ -410,8 +480,9 @@ def main():
     open(DESKTOP_OK, "w").close()
     clipboard = Clipboard()
     clipboard.watch()
+    gamepads = Gamepads()
     accept_loop(server,
-                lambda sock: ControlSession(device, display, info=info, clipboard=clipboard).serve(sock), tcp)
+                lambda sock: ControlSession(device, display, info=info, clipboard=clipboard, gamepads=gamepads).serve(sock), tcp)
 
 
 if __name__ == "__main__":

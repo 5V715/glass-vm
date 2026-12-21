@@ -298,6 +298,21 @@ try:
     assert (agent.GUEST_CLIPBOARD, "aus Linux".encode()) in clips, f"Linux's clipboard did not arrive, got {clips}"
     print("clipboard: both ways")
 
+    # A controller: button A held and the left stick pushed left, then Linux reads its pad.
+    agent.write_msg(control, agent.GAMEPAD, bytes([0]) + struct.pack(">HHiHHi", agent.EV_KEY, 0x130, 1, agent.EV_ABS, 0, -32767))
+    time.sleep(2)
+    probe = ("import evdev; d=[x for x in map(evdev.InputDevice, evdev.list_devices()) if x.name=='Microsoft X-Box 360 pad'][0];"
+             " print(d.info.vendor, d.info.product, d.absinfo(0).value, d.active_keys())")
+    agent.write_msg(control, agent.TEXT, f'python3 -c "{probe}" > /home/glass/Android/pad.txt'.encode())
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    pad_file = pathlib.Path(phone_folder.name, "pad.txt")
+    deadline = time.time() + 60
+    while time.time() < deadline and not (pad_file.exists() and pad_file.stat().st_size):
+        time.sleep(1)
+    pad_text = pad_file.read_text().strip() if pad_file.exists() else "nothing"
+    assert pad_text == "1118 654 -32767 [304]", f"the controller did not arrive as expected: {pad_text}"
+    print("controller:", pad_text)
+
     # The screenshot button saves into the shared folder.
     agent.write_msg(control, agent.TEXT, "glassvm-screenshot 0".encode())
     send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))

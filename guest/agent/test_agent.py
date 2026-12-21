@@ -72,6 +72,41 @@ class DisplayTest(unittest.TestCase):
         self.assertIn("cannot start", self.errors.pop())
 
 
+class FakePad:
+    def __init__(self):
+        self.written = []
+
+    def write(self, kind, code, value):
+        self.written.append((kind, code, value))
+
+    def syn(self):
+        self.written.append("syn")
+
+
+class GamepadTest(unittest.TestCase):
+    def test_pads_appear_when_used_and_are_released(self):
+        made = {}
+        gamepads = agent.Gamepads(lambda number: made.setdefault(number, FakePad()))
+        display = agent.Display(lambda: subprocess.Popen(["false"]), lambda *mode: None)
+        session = agent.ControlSession(FakeDevice(), display, info={}, gamepads=gamepads)
+        ours, theirs = socket.socketpair()
+        thread = threading.Thread(target=agent.run_client, args=(theirs, session.serve))
+        thread.start()
+        agent.read_msg(ours)
+        # Button A down, left stick left, and a code a pad does not have, which is dropped.
+        agent.write_msg(ours, agent.GAMEPAD, bytes([1]) + struct.pack(">HHiHHiHHi", 1, 0x130, 1, 3, 0, -32767, 1, 30, 1))
+        self.assertTrue(wait_until(lambda: 1 in made and made[1].written))
+        ours.close()
+        thread.join(5)
+        self.assertNotIn(0, made)
+        self.assertEqual([(1, 0x130, 1), (3, 0, -32767), "syn", (1, 0x130, 0), (3, 0, 0), "syn"], made[1].written)
+
+    def test_malformed(self):
+        for payload in (b"", bytes([4]) + bytes(8), bytes([0]) + bytes(7)):
+            with self.assertRaises(ConnectionError):
+                agent.parse_gamepad(payload)
+
+
 class ClipboardTest(unittest.TestCase):
     def test_both_ways_without_echo(self):
         copied, sent = [], []

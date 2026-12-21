@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent { GlassVmScreen(this) }
+        getSystemService(android.hardware.input.InputManager::class.java).registerInputDeviceListener(controllerListener, null)
 
         captureView = CaptureView(this).apply {
             onMouse = mouse::handle
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        getSystemService(android.hardware.input.InputManager::class.java).unregisterInputDeviceListener(controllerListener)
         mouseMonitor.stop()
         displays.unregisterDisplayListener(displayListener)
         displayHandler.removeCallbacks(retryGlasses)
@@ -241,8 +243,22 @@ class MainActivity : ComponentActivity() {
 
     fun showKeyboard() = keyboardSink.showKeyboard()
 
+    private val gamepads = dev.silas.glassvm.input.Gamepads { pad, events ->
+        vm.send(Protocol.GAMEPAD, Protocol.gamepad(pad, events))
+    }
+
+    private val controllerListener = object : android.hardware.input.InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = Unit
+        override fun onInputDeviceChanged(deviceId: Int) = Unit
+        override fun onInputDeviceRemoved(deviceId: Int) = gamepads.removed(deviceId)
+    }
+
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean =
+        gamepads.motion(event) || super.dispatchGenericMotionEvent(event)
+
     @SuppressLint("RestrictedApi") // a false alarm: this overrides the public Activity method
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (gamepads.key(event)) return true
         val physical = event.device?.let { !it.isVirtual && it.isExternal } == true
         if (!physical || event.scanCode == 0 || event.isSystem) return super.dispatchKeyEvent(event)
         if (event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT && ui.mouseCaptured) {

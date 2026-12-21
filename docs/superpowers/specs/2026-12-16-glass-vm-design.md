@@ -74,6 +74,12 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   remember the last text, so nothing goes back and forth. Android lets only the focused app read
   the clipboard and shows a message when it does, so the app reads it only when the clip's timestamp
   changed, and on focus. Limit 1 MiB.
+- **Controllers:** up to four Bluetooth or USB controllers. The app takes Android's standard
+  buttons and axes (so each controller's own layout is already sorted out) and sends 7 GAMEPAD:
+  `u8 pad` + events like INPUT, with EV_KEY and EV_ABS. Linux gets one uinput pad per controller,
+  made when it is first used, that looks like an Xbox 360 pad (045e:028e, xpad's codes and ranges),
+  because games, SDL and browsers' Gamepad API know that one. Held buttons are released when the
+  phone disconnects or the controller goes away. No rumble.
 - **Screenshots:** `glassvm-screenshot` (menu, bar button, Apps, Print) saves into
   `~/Android/Screenshots` when the phone folder is connected, else `~/Pictures/Screenshots`.
 - **Apps:** GNOME Software with Debian's packages (PackageKit) and Flathub; a polkit rule lets glass
