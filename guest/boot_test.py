@@ -265,7 +265,9 @@ try:
     pcm = b""
     while len(pcm) < 48000 * 4 * 3:
         kind, payload = agent.read_msg(sound)
-        assert kind == agent.AUDIO
+        if kind in (agent.MIC_ON, agent.MIC_OFF):
+            continue
+        assert kind == agent.AUDIO, kind
         pcm += payload
     sound.close()
     left = np.frombuffer(pcm, "<i2")[::2][48000:].astype(float)
