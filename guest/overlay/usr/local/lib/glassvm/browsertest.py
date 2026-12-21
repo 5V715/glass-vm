@@ -121,8 +121,12 @@ class Browser:
             file.flush()
             os.fsync(file.fileno())
 
+    # The way to use before a test has chosen one, with a GPU mode. The tests run only when asked.
+    untested = SOFTWARE
+
     def chosen(self):
-        return self.load().get("chosen", SOFTWARE)
+        default = self.untested if os.environ.get("GLASSVM_GPU_MODE") else SOFTWARE
+        return self.load().get("chosen", default)
 
     def draw(self, way, url, done, limit, **more):
         """Returns the finished page, or None if the browser did not get that far, and what it showed."""
