@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 class MicStreamerTest {
@@ -37,7 +38,7 @@ class MicStreamerTest {
         assertEquals(1, mics.size)
         assertTrue(mics[0].closed)
         val bytes = output.toByteArray()
-        val first = Protocol.read(ByteArrayInputStream(bytes))
+        val first = Protocol.read(DataInputStream(ByteArrayInputStream(bytes)))
         assertEquals(Protocol.MIC, first.type)
         assertEquals(MicSource.CHUNK_BYTES, first.payload.size)
         assertEquals(mics[0].reads.get() * (5 + MicSource.CHUNK_BYTES), bytes.size)

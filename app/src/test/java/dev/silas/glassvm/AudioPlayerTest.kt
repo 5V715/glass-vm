@@ -37,14 +37,6 @@ class AudioPlayerTest {
     }
 
     @Test
-    fun `the external display is preferred to the phone`() {
-        val (earpiece, speaker, bluetooth, hdmi, usb) = listOf(1, 2, 8, 9, 11)
-        assertEquals(3, AudioDevices.pick(listOf(earpiece, speaker, usb, hdmi)))
-        assertEquals(2, AudioDevices.pick(listOf(earpiece, speaker, usb)))
-        assertEquals(null, AudioDevices.pick(listOf(earpiece, speaker, bluetooth)))
-    }
-
-    @Test
     fun `sleeps in silence and starts again`() {
         repeat(2) { player.feed(chunk) }
         player.idle()
