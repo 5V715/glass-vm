@@ -28,6 +28,13 @@ object Protocol {
     /** A controller's buttons and sticks: u8 pad, then events like INPUT, see input/Gamepads.kt. */
     const val GAMEPAD = 7
 
+    /** 20 ms of the phone's microphone, 48 kHz 16-bit mono, on the audio port. */
+    const val MIC = 8
+
+    /** A program in Linux started or stopped listening, on the audio port. */
+    const val MIC_ON = 22
+    const val MIC_OFF = 23
+
     /** Text copied in Linux, for the phone's clipboard. */
     const val GUEST_CLIPBOARD = 21
 

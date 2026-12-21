@@ -16,6 +16,10 @@ data class Settings(
     val mouseSensitivity: Float,
     /** The folder Linux sees at ~/Android, as Android's folder picker gave it. */
     val sharedFolder: String? = null,
+    /** Keys from [dev.silas.glassvm.audio.AudioDevices]: automatic, phone, or one device. */
+    val audioOutput: String = "auto",
+    /** The same, and also off. */
+    val audioInput: String = "auto",
 ) {
     val vm get() = VmSettings(graphics, memoryMib, layout)
 }
@@ -30,6 +34,8 @@ class SettingsStore(context: Context) {
             preferences.getFloat("touch", 2f),
             preferences.getFloat("mouse", 1f),
             preferences.getString("shared folder", null),
+            preferences.getString("audio output", "auto")!!,
+            preferences.getString("audio input", "auto")!!,
         ),
     )
     val current: StateFlow<Settings> = mutable
@@ -44,6 +50,8 @@ class SettingsStore(context: Context) {
             putFloat("touch", new.touchSensitivity)
             putFloat("mouse", new.mouseSensitivity)
             putString("shared folder", new.sharedFolder)
+            putString("audio output", new.audioOutput)
+            putString("audio input", new.audioInput)
         }
     }
 

@@ -72,6 +72,17 @@ class DisplayTest(unittest.TestCase):
         self.assertIn("cannot start", self.errors.pop())
 
 
+class QuietMic:
+    def __init__(self, on_change):
+        pass
+
+    def start(self):
+        return self
+
+    def close(self):
+        pass
+
+
 class FakePad:
     def __init__(self):
         self.written = []
@@ -176,7 +187,8 @@ class ControlTest(unittest.TestCase):
         path = self.file(pcm)
         recorder = lambda: subprocess.Popen(["cat", path], stdout=subprocess.PIPE)
         ours, theirs = socket.socketpair()
-        thread = threading.Thread(target=agent.run_client, args=(theirs, lambda s: agent.stream_audio(s, recorder)))
+        thread = threading.Thread(target=agent.run_client,
+                                  args=(theirs, lambda s: agent.stream_audio(s, recorder, mic_watch=QuietMic)))
         thread.start()
         received = []
         with ours, self.assertRaises(ConnectionError):
@@ -186,6 +198,41 @@ class ControlTest(unittest.TestCase):
         self.assertEqual({agent.AUDIO}, {kind for kind, _ in received})
         payloads = [payload for _, payload in received]
         self.assertEqual([b"", tone] + [bytes(chunk)] * (quiet - 1) + [b"", tone], payloads)
+
+    def test_microphone_plays_while_a_program_listens(self):
+        listeners = [0]
+        watches = []
+
+        class Watch(agent.MicWatch):
+            def __init__(self, on_change):
+                super().__init__(on_change, lambda: listeners[0])
+                watches.append(self)
+
+            def start(self):
+                self.check()
+                return self
+
+        played = self.file(b"")
+        player = lambda: subprocess.Popen(["sh", "-c", f"cat > {played}"], stdin=subprocess.PIPE)
+        recorder = lambda: subprocess.Popen(["sleep", "30"], stdout=subprocess.PIPE)
+        ours, theirs = socket.socketpair()
+        thread = threading.Thread(target=agent.run_client,
+                                  args=(theirs, lambda s: agent.stream_audio(s, recorder, player, Watch)))
+        thread.start()
+        self.assertEqual(agent.MIC_OFF, agent.read_msg(ours)[0])
+        listeners[0] = 1
+        watches[0].check()
+        self.assertEqual(agent.MIC_ON, agent.read_msg(ours)[0])
+        agent.write_msg(ours, agent.MIC, b"\x01\x02" * 480)
+        agent.write_msg(ours, agent.MIC, b"\x03\x04" * 480)
+        self.assertTrue(wait_until(lambda: os.path.getsize(played) == 1920))
+        listeners[0] = 0
+        watches[0].check()
+        self.assertEqual(agent.MIC_OFF, agent.read_msg(ours)[0])
+        ours.close()
+        thread.join(40)
+        with open(played, "rb") as f:
+            self.assertEqual(b"\x01\x02" * 480 + b"\x03\x04" * 480, f.read())
 
     def file(self, content):
         file = tempfile.NamedTemporaryFile(delete=False)

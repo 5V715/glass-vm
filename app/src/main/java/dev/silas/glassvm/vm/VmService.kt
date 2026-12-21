@@ -28,7 +28,12 @@ class VmService : Service() {
 
     @android.annotation.SuppressLint("WakelockTimeout") // held for as long as the user runs the VM
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // With the microphone type Android lets Linux hear the microphone also while the app is in the
+        // background, as when the screen is off. It may only be asked for with the permission.
+        val mic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+            (if (mic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+        startForeground(1, notification(), types)
         val vm = glassVm.vm
         if (intent?.action == ACTION_STOP) {
             vm.stop()

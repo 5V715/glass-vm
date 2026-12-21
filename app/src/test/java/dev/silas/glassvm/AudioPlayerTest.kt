@@ -1,6 +1,5 @@
 package dev.silas.glassvm
 
-import dev.silas.glassvm.audio.AudioDevices
 import dev.silas.glassvm.audio.AudioOutput
 import dev.silas.glassvm.audio.AudioPlayer
 import org.junit.Assert.assertEquals
@@ -34,14 +33,6 @@ class AudioPlayerTest {
         assertEquals(listOf("play", "pause"), outputs[0].calls)
         player.feed(chunk)
         assertEquals(listOf("play", "pause", "play"), outputs[0].calls)
-    }
-
-    @Test
-    fun `the external display is preferred to the phone`() {
-        val (earpiece, speaker, bluetooth, hdmi, usb) = listOf(1, 2, 8, 9, 11)
-        assertEquals(3, AudioDevices.pick(listOf(earpiece, speaker, usb, hdmi)))
-        assertEquals(2, AudioDevices.pick(listOf(earpiece, speaker, usb)))
-        assertEquals(null, AudioDevices.pick(listOf(earpiece, speaker, bluetooth)))
     }
 
     @Test

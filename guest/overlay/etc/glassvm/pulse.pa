@@ -1,5 +1,9 @@
-# One virtual speaker. The agent records what it plays and sends it to the phone.
+# One virtual speaker and one virtual microphone. The agent records what the speaker plays and sends
+# it to the phone, and plays what the phone's microphone hears into mic_in, which the microphone
+# source shows to programs.
 load-module module-native-protocol-unix
 load-module module-null-sink sink_name=phone rate=48000 channels=2 format=s16le sink_properties=device.description=Phone
+load-module module-null-sink sink_name=mic_in rate=48000 channels=1 format=s16le sink_properties=device.description=Phone-microphone-feed
+load-module module-remap-source source_name=microphone master=mic_in.monitor channels=1 source_properties=device.description=Phone-microphone
 set-default-sink phone
-set-default-source phone.monitor
+set-default-source microphone
