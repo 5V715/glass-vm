@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.silas.glassvm.MainActivity
+import dev.silas.glassvm.audio.AudioChoice
+import dev.silas.glassvm.audio.AudioDevices
 import dev.silas.glassvm.UiState
 import dev.silas.glassvm.glassVm
 import dev.silas.glassvm.input.Key
@@ -108,7 +110,7 @@ private fun StatusHeader(activity: MainActivity) {
             val glasses = ui.glasses
             val rate = if (glasses != null && state is VmState.Running) " · ${ui.framesPerSecond} new frames/s" else ""
             Text(
-                if (glasses == null) "No glasses connected" else glasses + rate,
+                if (glasses == null) "No external display connected" else glasses + rate,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -306,10 +308,38 @@ private fun ColumnScope.SettingsTab(activity: MainActivity) {
                 }
             }
         }
+        val outputs by activity.glassVm.vm.audioDevices.outputs.collectAsState()
+        val inputs by activity.glassVm.vm.audioDevices.inputs.collectAsState()
+        AudioPicker("Sound output", outputs, settings.audioOutput, withOff = false) { store.update { copy(audioOutput = it) } }
+        AudioPicker("Microphone", inputs, settings.audioInput, withOff = true) {
+            store.update { copy(audioInput = it) }
+            if (it != AudioDevices.OFF) activity.askForMicrophone()
+        }
         SharedFolder(activity, settings.sharedFolder)
         Sensitivity("Touchpad speed", settings.touchSensitivity) { store.update { copy(touchSensitivity = it) } }
         Sensitivity("Mouse speed", settings.mouseSensitivity) { store.update { copy(mouseSensitivity = it) } }
         ImageImport(activity)
+    }
+}
+
+@Composable
+private fun AudioPicker(title: String, devices: List<AudioChoice>, chosen: String, withOff: Boolean, choose: (String) -> Unit) {
+    Column {
+        Text(title, fontWeight = FontWeight.Medium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(chosen == AudioDevices.AUTOMATIC, { choose(AudioDevices.AUTOMATIC) }, { Text("External display") })
+            FilterChip(chosen == AudioDevices.PHONE, { choose(AudioDevices.PHONE) }, { Text("Android's choice") })
+            devices.forEach { device -> FilterChip(chosen == device.key, { choose(device.key) }, { Text(device.label) }) }
+            if (withOff) FilterChip(chosen == AudioDevices.OFF, { choose(AudioDevices.OFF) }, { Text("Off") })
+        }
+        val note = when {
+            chosen == AudioDevices.AUTOMATIC -> "The external display's when it has one, otherwise Android's choice."
+            chosen == AudioDevices.PHONE -> "Whatever Android uses for other apps, such as Bluetooth headphones."
+            chosen == AudioDevices.OFF -> "Linux hears nothing."
+            devices.none { it.key == chosen } -> "The chosen device is not connected, so the external display's is used."
+            else -> null
+        }
+        note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
 

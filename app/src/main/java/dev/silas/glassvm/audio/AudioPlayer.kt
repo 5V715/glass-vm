@@ -120,7 +120,8 @@ class TrackOutput(private val wanted: () -> AudioDeviceInfo?, private val log: (
     private fun followWanted() {
         val device = wanted()
         if (device?.id == asked?.id) return
-        if (!track.setPreferredDevice(device)) log("Android refused the sound output of the external display")
+        if (device != null && !track.setPreferredDevice(device)) log("Android refused the sound output ${AudioDevices.describe(device)}")
+        if (device == null) track.setPreferredDevice(null)
         asked = device
     }
 

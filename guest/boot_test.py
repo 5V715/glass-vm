@@ -274,6 +274,51 @@ try:
     print(f"sound: {len(pcm)} bytes, peak {np.abs(left).max():.0f}, {pitch:.1f} Hz")
     assert abs(pitch - 440.4) < 3 and np.abs(left).max() > 4000, "the sound did not arrive correctly"
 
+    # The microphone: a program records, the "phone" hears it ask and sends a 1 kHz tone.
+    mic = socket.create_connection(("127.0.0.1", agent.AUDIO_PORT), timeout=60)
+    mic_events = []
+
+    def mic_phone():
+        sending = threading.Event()
+
+        def tone():
+            t = np.arange(960)
+            chunk = (np.sin(2 * np.pi * 1000 * t / 48000) * 8000).astype("<i2").tobytes()  # 20 ms
+            while True:
+                sending.wait()
+                agent.write_msg(mic, agent.MIC, chunk)
+                time.sleep(0.02)
+
+        threading.Thread(target=tone, daemon=True).start()
+        try:
+            while True:
+                kind, _ = agent.read_msg(mic)
+                if kind in (agent.MIC_ON, agent.MIC_OFF):
+                    mic_events.append(kind)
+                    (sending.set if kind == agent.MIC_ON else sending.clear)()
+        except (OSError, ConnectionError):
+            pass
+
+    threading.Thread(target=mic_phone, daemon=True).start()
+    agent.write_msg(control, agent.TEXT, ("parec --device=microphone --raw --format=s16le --rate=48000 --channels=1"
+                                          " | head -c 192000 > /home/glass/Android/mic.raw").encode())
+    send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))
+    recorded = pathlib.Path(phone_folder.name, "mic.raw")
+    deadline = time.time() + 60
+    while time.time() < deadline and not (recorded.exists() and recorded.stat().st_size >= 192000):
+        time.sleep(1)
+    deadline = time.time() + 20
+    while time.time() < deadline and mic_events[-1:] != [agent.MIC_OFF]:
+        time.sleep(0.5)
+    mic.close()
+    heard = np.frombuffer(recorded.read_bytes() if recorded.exists() else b"", "<i2")[48000:].astype(float)
+    assert len(heard) > 24000, f"the microphone recorded {len(heard)} samples, events {mic_events}"
+    spectrum = np.abs(np.fft.rfft(heard * np.hanning(len(heard))))
+    pitch = spectrum.argmax() * 48000 / len(heard)
+    print(f"microphone: events {mic_events}, peak {np.abs(heard).max():.0f}, {pitch:.1f} Hz")
+    assert abs(pitch - 1000) < 5 and np.abs(heard).max() > 4000, "the microphone sound did not arrive"
+    assert mic_events[:3] == [agent.MIC_OFF, agent.MIC_ON, agent.MIC_OFF], f"wrong microphone events {mic_events}"
+
     # The shared folder: Linux copies the phone's file, and the copy arrives on the "phone".
     agent.write_msg(control, agent.TEXT, "cp /home/glass/Android/vom-telefon.txt /home/glass/Android/von-linux.txt".encode())
     send((agent.EV_KEY, 28, 1), (agent.EV_KEY, 28, 0))

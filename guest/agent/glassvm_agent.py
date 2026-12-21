@@ -18,9 +18,10 @@ CONTROL_PORT, AUDIO_PORT = 7000, 7001
 MAX_MESSAGE = 8 * 1024 * 1024
 HOST_CID = 2
 
-INPUT, TEXT, SHUTDOWN, START, STOP, CLIPBOARD, GAMEPAD = 1, 2, 3, 4, 5, 6, 7
+INPUT, TEXT, SHUTDOWN, START, STOP, CLIPBOARD, GAMEPAD, MIC = 1, 2, 3, 4, 5, 6, 7, 8
 HELLO, ERROR, AUDIO = 16, 17, 18
 GUEST_CLIPBOARD = 21  # 19 and 20 are the shared folder's, see glassvm_files.py
+MIC_ON, MIC_OFF = 22, 23  # a program in Linux started or stopped listening
 
 EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 BTN_MOUSE_FIRST, BTN_MOUSE_LAST = 0x110, 0x117
@@ -391,9 +392,95 @@ def start_recorder():
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 
 
-def stream_audio(sock, start_recorder=start_recorder):
-    """Sends everything Linux plays until the phone disconnects."""
+def start_mic_player():
+    return subprocess.Popen(
+        ["pacat", "--playback", "--device=mic_in", "--raw", "--format=s16le", "--rate=48000", "--channels=1",
+         "--latency-msec=40", "--client-name=Glass VM microphone"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+
+
+def mic_listeners():
+    """How many programs record from the phone's microphone."""
+    def short(kind):
+        result = subprocess.run(["pactl", "list", "short", kind], capture_output=True, text=True, timeout=10)
+        return [line.split("\t") for line in result.stdout.splitlines()]
+
+    ids = {row[0] for row in short("sources") if len(row) > 1 and row[1] == "microphone"}
+    return sum(1 for row in short("source-outputs") if len(row) > 1 and row[1] in ids)
+
+
+class MicWatch:
+    """Tells on_change(True/False) whether a program listens. The phone only records while one does."""
+
+    def __init__(self, on_change, listeners=mic_listeners):
+        self.on_change = on_change
+        self.listeners = listeners
+        self.listening = None
+        self.events = None
+
+    def start(self):
+        self.check()
+        self.events = subprocess.Popen(["pactl", "subscribe"], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, text=True)
+        threading.Thread(target=self.follow, args=(self.events,), daemon=True).start()
+        return self
+
+    def follow(self, events):
+        for line in events.stdout:
+            if "source-output" in line:
+                self.check()
+
+    def check(self):
+        try:
+            listening = self.listeners() > 0
+        except (OSError, subprocess.SubprocessError):
+            return
+        if listening != self.listening:
+            self.listening = listening
+            self.on_change(listening)
+
+    def close(self):
+        if self.events:
+            self.events.kill()
+            self.events.wait()
+
+
+def stream_audio(sock, start_recorder=start_recorder, start_mic_player=start_mic_player, mic_watch=MicWatch):
+    """Sends everything Linux plays, and plays the phone's microphone, until the phone disconnects."""
+    lock = threading.Lock()
+
+    def send(kind, payload=b""):
+        with lock:
+            write_msg(sock, kind, payload)
+
+    def tell_phone(listening):
+        try:
+            send(MIC_ON if listening else MIC_OFF)
+        except OSError:
+            pass  # the phone is gone; the main loop notices
+
+    def receive():
+        player = None
+        try:
+            while True:
+                kind, payload = read_msg(sock)
+                if kind != MIC or not payload:
+                    continue
+                if player is None or player.poll() is not None:
+                    player = start_mic_player()
+                player.stdin.write(payload)
+                player.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            if player:
+                player.kill()
+                player.wait()
+            recorder.kill()  # the phone is gone, so the loop below ends too
+
     recorder = start_recorder()
+    watch = mic_watch(tell_phone).start()
+    threading.Thread(target=receive, daemon=True).start()
     try:
         silence = bytes(AUDIO_CHUNK)
         silent = SILENT_CHUNKS - 1  # quiet from the start
@@ -403,10 +490,15 @@ def stream_audio(sock, start_recorder=start_recorder):
                 raise ConnectionError("the sound recorder ended")
             silent = silent + 1 if chunk == silence else 0
             if silent < SILENT_CHUNKS:
-                write_msg(sock, AUDIO, chunk)
+                send(AUDIO, chunk)
             elif silent % SILENT_CHUNKS == 0:
-                write_msg(sock, AUDIO)  # repeated, to notice when the phone is gone
+                send(AUDIO)  # repeated, to notice when the phone is gone
     finally:
+        watch.close()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)  # wakes the receiving thread, and the phone sees the end
+        except OSError:
+            pass
         recorder.kill()
         recorder.stdout.close()
         recorder.wait()

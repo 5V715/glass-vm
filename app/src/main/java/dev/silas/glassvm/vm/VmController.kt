@@ -9,6 +9,8 @@ import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import dev.silas.glassvm.audio.AudioDevices
+import dev.silas.glassvm.audio.MicSource
+import dev.silas.glassvm.audio.RecordInput
 import dev.silas.glassvm.audio.TrackOutput
 import dev.silas.glassvm.avf.Avf
 import dev.silas.glassvm.avf.GpuBackend
@@ -88,6 +90,9 @@ class VmController(
     private val mutableLog = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = mutableLog
 
+    /** The phone's speakers and microphones, also for the settings. */
+    val audioDevices = AudioDevices(context, ::log, { store.current.value.audioOutput }, { store.current.value.audioInput })
+
     @Volatile
     private var link: ControlLink? = null
 
@@ -116,6 +121,7 @@ class VmController(
             mutableState.value = VmState.Booting(backend)
         }
         mutableLog.value = emptyList()
+        audioDevices.logAgain()
         log(DEVICE)
         thread(name = "vm") {
             var problem: String? = null
@@ -185,9 +191,9 @@ class VmController(
             ::log,
         )
         var control: ControlLink? = null
-        val devices = AudioDevices(context, ::log)
         val audio = AudioLink(
-            { guestInfo.get() != null && !rejected() }, running::connect, { TrackOutput(devices::external, ::log) }, ::log,
+            { guestInfo.get() != null && !rejected() }, running::connect, { TrackOutput(audioDevices::output, ::log) }, ::log,
+            ::openMic,
         )
         val files = FileLink({ guestInfo.get() != null && !rejected() }, running::connect, ::fileServer, ::log)
         val collectors = mutableListOf<CancellableInput>()
@@ -283,6 +289,26 @@ class VmController(
                     if (clean.isNotEmpty() && "cpufreq" !in clean) log("$name: ${clean.take(500)}")
                 }
             }
+        }
+    }
+
+    /** The microphone for a program in Linux, or null with the reason in the log. */
+    private fun openMic(): MicSource? {
+        if (store.current.value.audioInput == AudioDevices.OFF) {
+            log("a program in Linux wants the microphone, which is off in the settings")
+            return null
+        }
+        val allowed = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!allowed) {
+            log("a program in Linux wants the microphone; allow Glass VM to use it in Android's settings")
+            return null
+        }
+        return try {
+            RecordInput(audioDevices.input(), ::log)
+        } catch (e: Exception) {
+            log("no microphone: ${e.message ?: e}")
+            null
         }
     }
 

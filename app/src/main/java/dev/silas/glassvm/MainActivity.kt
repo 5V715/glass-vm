@@ -91,8 +91,23 @@ class MainActivity : ComponentActivity() {
         if (old != null && old != uri.toString()) releaseFolder(old)
     }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        VmService.start(this)
+        startVm()
     }
+    private val askMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askedMicrophone = true
+        startVm()
+    }
+    private val askMicrophoneOnly = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    /** When a microphone is chosen in the settings. */
+    fun askForMicrophone() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            askMicrophoneOnly.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private var askedNotifications = false
+    private var askedMicrophone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -158,11 +173,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Asks once per app start for what is missing, then starts whatever the answers were. */
     fun startVm() {
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            VmService.start(this)
-        } else {
-            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val granted = android.content.pm.PackageManager.PERMISSION_GRANTED
+        val wantsMic = glassVm.settings.current.value.audioInput != dev.silas.glassvm.audio.AudioDevices.OFF
+        when {
+            !askedNotifications && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != granted -> {
+                askedNotifications = true
+                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            wantsMic && !askedMicrophone && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != granted -> {
+                askedMicrophone = true
+                askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            else -> VmService.start(this)
         }
     }
 

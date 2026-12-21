@@ -74,6 +74,15 @@ phone: touchpad / mouse / keys > vsock 7000 > agent > uinput > libinput > labwc
   remember the last text, so nothing goes back and forth. Android lets only the focused app read
   the clipboard and shows a message when it does, so the app reads it only when the clip's timestamp
   changed, and on focus. Limit 1 MiB.
+- **Sound devices and microphone:** the settings pick the output and the microphone: automatic
+  (the external display's, i.e. HDMI or USB audio, else Android's choice), Android's choice, a device
+  (kept by type, name and address, falling back to automatic while it is away), or off for the
+  microphone. Linux has a `microphone` source (remap of the `mic_in` null sink's monitor). The agent
+  watches `pactl subscribe` and sends 22 MIC_ON / 23 MIC_OFF on the audio port when programs start or
+  stop recording from it; only then the app records (AudioRecord, VOICE_COMMUNICATION for echo
+  cancellation, 48 kHz mono) and sends 8 MIC with 20 ms pieces, which the agent plays into `mic_in`.
+  The service runs with the microphone type when the permission is granted, so it also works with the
+  app in the background.
 - **Controllers:** up to four Bluetooth or USB controllers. The app takes Android's standard
   buttons and axes (so each controller's own layout is already sorted out) and sends 7 GAMEPAD:
   `u8 pad` + events like INPUT, with EV_KEY and EV_ABS. Linux gets one uinput pad per controller,
